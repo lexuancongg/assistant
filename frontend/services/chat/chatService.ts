@@ -1,6 +1,8 @@
 export interface OverviewRequestDto {
     fileId?: string | number;
     folderId?: string | number;
+    fileIds?: Array<string | number>;
+    folderIds?: Array<string | number>;
     documentId?: string | number;
     sourceName?: string;
 }
@@ -48,6 +50,8 @@ export interface ChatAskRequest {
     sessionId?: string | number;
     fileId?: number | string;
     folderId?: number | string;
+    fileIds?: Array<number | string>;
+    folderIds?: Array<number | string>;
     documentId?: number | string;
     question: string;
     persona?: string;

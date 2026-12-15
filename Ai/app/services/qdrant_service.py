@@ -37,15 +37,16 @@ class QdrantService:
                     collection_name=COLLECTION_NAME,
                     vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
                 )
-            # Tạo Payload Index cho document_id để tránh Full Scan
-            try:
-                self.client.create_payload_index(
-                    collection_name=COLLECTION_NAME,
-                    field_name="document_id",
-                    field_schema=PayloadSchemaType.KEYWORD
-                )
-            except Exception:
-                pass
+            # Tạo Payload Index cho các trường lọc RBAC để tránh Full Scan
+            for index_field in ("document_id", "department_id", "company_id"):
+                try:
+                    self.client.create_payload_index(
+                        collection_name=COLLECTION_NAME,
+                        field_name=index_field,
+                        field_schema=PayloadSchemaType.KEYWORD
+                    )
+                except Exception:
+                    pass
         except Exception as e:
             logger.warning("Lưu ý khi kiểm tra collection Qdrant: %s", e)
 
@@ -181,6 +182,7 @@ class QdrantService:
                 "id": r.id,
                 "text": r.payload.get("text", "") if r.payload else "",
                 "document_id": r.payload.get("document_id") if r.payload else None,
+                "document_name": r.payload.get("document_name") if r.payload else None,
                 "chunk_index": r.payload.get("chunk_index") if r.payload else None,
                 "score": r.score,
                 "image_path": r.payload.get("image_path") if r.payload else None,

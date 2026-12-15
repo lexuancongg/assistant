@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Optional, Union, Any
+from typing import List, Optional, Union, Any, Dict
 from uuid import UUID
 
 class SourceChunk(BaseModel):
@@ -40,6 +40,7 @@ class RagRequest(BaseModel):
     subFolderNames: Optional[List[str]] = None
     availableFiles: Optional[List[str]] = None
     forbiddenFiles: Optional[List[str]] = None
+    documentNames: Optional[Dict[str, str]] = None
 
 
 class RagResponse(BaseModel):
@@ -66,6 +67,7 @@ class OverviewRequest(BaseModel):
     subFolderNames: Optional[List[str]] = None
     availableFiles: Optional[List[str]] = None
     forbiddenFiles: Optional[List[str]] = None
+    documentNames: Optional[Dict[str, str]] = None
 
 
 class OverviewResponse(BaseModel):

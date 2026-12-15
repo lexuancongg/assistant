@@ -13,8 +13,12 @@ from pydantic import BaseModel
 import os
 import re
 import json
+import logging
+import unicodedata
 import urllib.request
 import numpy as np
+
+logger = logging.getLogger(__name__)
 from dotenv import load_dotenv
 load_dotenv()
 from google import genai
@@ -36,6 +40,9 @@ class AgentWorkflowResult(BaseModel):
     groundednessScore: float
     reasoningTrace: List[AgentTraceStep]
     sources: List[Dict[str, Any]]
+    promptTokens: Optional[int] = None
+    completionTokens: Optional[int] = None
+    totalTokens: Optional[int] = None
 
 
 class EnterpriseAgentEngine:
@@ -51,11 +58,31 @@ class EnterpriseAgentEngine:
         self.client = genai.Client(api_key=api_key)
         self.model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
-    def _classify_intent(self, question: str) -> Dict[str, Any]:
+    def _classify_intent(
+        self,
+        question: str,
+        available_files: Optional[List[str]] = None,
+        history: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
         """
         Router Agent: Phân loại ý định truy vấn sử dụng LLM Structured Output.
-        Hỗ trợ đa ngôn ngữ, tự động nhận diện ngữ nghĩa sâu mà không cần hardcode từ khóa.
+        Hỗ trợ đa ngôn ngữ, tự động nhận diện ngữ nghĩa sâu và đối chiếu tên file mục tiêu (kể cả dịch nghĩa Anh-Việt & ngữ cảnh lịch sử).
         """
+        files_hint = ""
+        if available_files:
+            files_hint = "\n[DANH SÁCH TỆP HIỆN CÓ]:\n" + json.dumps(available_files[:150], ensure_ascii=False) + "\n"
+
+        history_hint = ""
+        if history:
+            recent = history[-4:]
+            hist_lines = []
+            for m in recent:
+                r = getattr(m, "role", "USER") or "USER"
+                c = (getattr(m, "content", "") or "")[:300]
+                hist_lines.append(f"{r}: {c}")
+            if hist_lines:
+                history_hint = "\n[LỊCH SỬ GẦN ĐÂY]:\n" + "\n".join(hist_lines) + "\n"
+
         router_system_prompt = (
             "Bạn là Router Agent trong hệ thống Trợ lý Doanh nghiệp cấp cao.\n"
             "Nhiệm vụ: Phân tích ngữ nghĩa câu hỏi của người dùng và phân loại vào MỘT trong các nhóm ý định sau:\n\n"
@@ -66,12 +93,16 @@ class EnterpriseAgentEngine:
             "3. FINANCE_ACCOUNTING: Câu hỏi về tài chính, kế toán, hóa đơn, thanh toán, quyết toán, chi phí, tạm ứng, dự toán ngân sách...\n"
             "4. HR_POLICY: Câu hỏi về quy chế nhân sự, lương thưởng, ngày nghỉ phép, bảo hiểm xã hội, thời gian thử việc, kỷ luật lao động...\n"
             "5. GENERAL_DOCUMENT_SEARCH: Các câu hỏi tra cứu kiến thức, nội dung quy trình hoặc thông tin tài liệu chung khác.\n\n"
+            "Ngoài ra, nếu câu hỏi (hoặc ngữ cảnh lịch sử gần đây) đang nhắm tới một hoặc vài tệp cụ thể trong [DANH SÁCH TỆP HIỆN CÓ] "
+            "(kể cả khi người dùng dịch nghĩa Việt-Anh như 'file từ vựng' -> 'vocabulary.docx', viết tắt, hoặc gọi tên không đầy đủ), "
+            "hãy liệt kê chính xác tên các tệp đó vào mảng `targetFiles`.\n\n"
             "BẮT BUỘC trả về đúng định dạng JSON thuần túy:\n"
             "{\n"
             '  "intent": "FILE_METADATA_INQUIRY" | "CONTRACT_LEGAL_ANALYSIS" | "FINANCE_ACCOUNTING" | "HR_POLICY" | "GENERAL_DOCUMENT_SEARCH",\n'
             '  "intentDescription": "<Mô tả ngắn gọn ý định bằng tiếng Việt>",\n'
             '  "confidence": <số thực từ 0.0 đến 1.0>,\n'
-            '  "reasoning": "<Lý do phân loại ngắn gọn trong 1 câu>"\n'
+            '  "reasoning": "<Lý do phân loại ngắn gọn trong 1 câu>",\n'
+            '  "targetFiles": ["<tên tệp chính xác từ danh sách nếu có, hoặc mảng rỗng []>"]\n'
             "}"
         )
 
@@ -79,7 +110,7 @@ class EnterpriseAgentEngine:
             response = retry(
                 lambda: self.client.models.generate_content(
                     model=self.model,
-                    contents=f'Câu hỏi của người dùng: "{question}"',
+                    contents=f'{files_hint}{history_hint}\nCâu hỏi của người dùng: "{question}"',
                     config={
                         "system_instruction": router_system_prompt,
                         "response_mime_type": "application/json",
@@ -108,11 +139,16 @@ class EnterpriseAgentEngine:
             if intent not in valid_intents:
                 intent = "GENERAL_DOCUMENT_SEARCH"
 
+            target_files = data.get("targetFiles") or []
+            if not isinstance(target_files, list):
+                target_files = []
+
             return {
                 "intent": intent,
                 "intentDescription": data.get("intentDescription", "Tra cứu & Tổng hợp Tri thức Tài liệu Doanh nghiệp"),
                 "confidence": float(data.get("confidence", 0.95)),
-                "reasoning": data.get("reasoning", "Phân tích ngữ nghĩa tự động từ câu hỏi người dùng")
+                "reasoning": data.get("reasoning", "Phân tích ngữ nghĩa tự động từ câu hỏi người dùng"),
+                "targetFiles": [str(f) for f in target_files if f],
             }
         except Exception as e:
             # Fallback an toàn nếu có sự cố mạng
@@ -120,7 +156,8 @@ class EnterpriseAgentEngine:
                 "intent": "GENERAL_DOCUMENT_SEARCH",
                 "intentDescription": "Tra cứu & Tổng hợp Tri thức Tài liệu Doanh nghiệp",
                 "confidence": 0.70,
-                "reasoning": f"Phân loại mặc định dự phòng ({str(e)})"
+                "reasoning": f"Phân loại mặc định dự phòng ({str(e)})",
+                "targetFiles": [],
             }
 
     def _evaluate_groundedness_llm_judge(self, context_str: str, answer: str) -> Dict[str, Any]:
@@ -363,9 +400,66 @@ BẮT BUỘC TRẢ VỀ JSON:
             data = json.loads(raw.strip())
             if data.get("isTargetingForbidden"):
                 return data
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("SecurityGuardAgent check failed: %s", e)
         return None
+
+    @staticmethod
+    def _normalize_for_match(text: str) -> str:
+        if not text:
+            return ""
+        text = text.replace("đ", "d").replace("Đ", "d")
+        nfkd = unicodedata.normalize("NFKD", text)
+        no_accents = "".join(c for c in nfkd if not unicodedata.combining(c))
+        cleaned = re.sub(r'[_\-\./\\]+', ' ', no_accents.lower())
+        return re.sub(r'\s+', ' ', cleaned).strip()
+
+    @classmethod
+    def _match_doc_ids_by_name(
+        cls,
+        question: str,
+        document_names: Optional[Dict[str, str]]
+    ) -> List[str]:
+        if not question or not document_names:
+            return []
+
+        stop_words = {
+            "cho", "toi", "minh", "ban", "xin", "gui", "tim", "xem", "lay",
+            "file", "tep", "tai", "lieu", "van", "ban", "ho", "so",
+            "co", "nao", "khong", "gi", "ve", "cua", "trong", "o", "dau",
+            "drive", "thu", "muc", "toan", "bo", "danh", "sach", "nhung", "cac",
+            "tom", "tat", "noi", "dung", "la", "giup", "voi", "nhe", "a"
+        }
+
+        norm_q = cls._normalize_for_match(question)
+        q_tokens = [t for t in norm_q.split() if len(t) >= 2 and t not in stop_words]
+        if not q_tokens:
+            return []
+
+        scored: List[tuple[float, str]] = []
+        for doc_id, fname in document_names.items():
+            if not fname:
+                continue
+            stem = os.path.splitext(fname)[0]
+            norm_fname = cls._normalize_for_match(stem)
+            if not norm_fname:
+                continue
+
+            fname_tokens = set(norm_fname.split())
+            overlap = sum(1 for t in q_tokens if t in fname_tokens or t in norm_fname)
+            if overlap == 0:
+                continue
+
+            score = overlap / len(q_tokens)
+            # Bonus if full normalized stem appears in normalized question
+            if len(norm_fname) >= 4 and norm_fname in norm_q:
+                score += 1.0
+            # Require at least 2 matching tokens or >= 50% token overlap (or 1 token if query only had 1-2 meaningful tokens)
+            if overlap >= 2 or score >= 0.5:
+                scored.append((score, str(doc_id)))
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [doc_id for _, doc_id in scored[:5]]
 
     def run_workflow(
         self,
@@ -381,7 +475,8 @@ BẮT BUỘC TRẢ VỀ JSON:
         model_provider: Optional[str] = "gemini",
         folder_name: Optional[str] = None,
         sub_folder_names: Optional[List[str]] = None,
-        context_text: Optional[str] = None
+        context_text: Optional[str] = None,
+        document_names: Optional[Dict[str, str]] = None,
     ) -> AgentWorkflowResult:
         traces: List[AgentTraceStep] = []
 
@@ -438,7 +533,11 @@ BẮT BUỘC TRẢ VỀ JSON:
         # -------------------------------------------------------------
         # 1. ROUTER AGENT: Phân loại ý định thông minh bằng LLM Structured Output
         # -------------------------------------------------------------
-        router_result = self._classify_intent(question)
+        router_result = self._classify_intent(
+            question=question,
+            available_files=available_files,
+            history=history,
+        )
         detected_intent = router_result["intent"]
         intent_desc = router_result["intentDescription"]
         confidence_pct = int(router_result.get("confidence", 0.95) * 100)
@@ -453,15 +552,45 @@ BẮT BUỘC TRẢ VỀ JSON:
         # -------------------------------------------------------------
         # 2. RETRIEVAL AGENT: Truy xuất vector bảo mật từ Qdrant
         # -------------------------------------------------------------
-        query_vector = self.embedding_service.embed([question])[0]
+        query_vector = self.embedding_service.embed([question], is_query=True)[0]
+        search_top_k = 40 if (document_id is None and allowed_document_ids and len(allowed_document_ids) > 1) else 25
         candidate_chunks = self.qdrant_service.search(
             query_vector=query_vector,
             document_id=document_id,
-            top_k=25,
+            top_k=search_top_k,
             allowed_document_ids=allowed_document_ids,
             department_id=department_id,
             company_id=company_id
         )
+
+        # Nếu câu hỏi (hoặc RouterAgent dựa trên ngữ cảnh/dịch nghĩa) khớp tên tài liệu trong phạm vi được phép,
+        # truy xuất bổ sung trực tiếp trên các tài liệu đó để tránh bị các tài liệu khác trong Toàn bộ Drive đẩy ra khỏi top_k.
+        matched_doc_ids = self._match_doc_ids_by_name(question, document_names)
+        router_target_files = router_result.get("targetFiles") or []
+        if router_target_files and document_names:
+            name_to_id = {v.strip().lower(): str(k) for k, v in document_names.items() if v}
+            for tf in router_target_files:
+                tf_lower = tf.strip().lower()
+                if tf_lower in name_to_id and name_to_id[tf_lower] not in matched_doc_ids:
+                    matched_doc_ids.append(name_to_id[tf_lower])
+        if matched_doc_ids and document_id is None:
+            if allowed_document_ids is not None:
+                allowed_set = {str(d) for d in allowed_document_ids}
+                matched_doc_ids = [d for d in matched_doc_ids if d in allowed_set]
+            if matched_doc_ids:
+                targeted_chunks = self.qdrant_service.search(
+                    query_vector=query_vector,
+                    document_id=None,
+                    top_k=10,
+                    allowed_document_ids=matched_doc_ids,
+                    department_id=department_id,
+                    company_id=company_id
+                )
+                seen_ids = {str(c.get("id")) for c in candidate_chunks}
+                for tc in targeted_chunks:
+                    if str(tc.get("id")) not in seen_ids:
+                        candidate_chunks.append(tc)
+                        seen_ids.add(str(tc.get("id")))
 
         filter_info = f"áp dụng RBAC với {len(allowed_document_ids)} tài liệu được phép" if allowed_document_ids else "truy xuất trên toàn bộ kho tài liệu hợp lệ"
         traces.append(AgentTraceStep(
@@ -477,11 +606,25 @@ BẮT BUỘC TRẢ VỀ JSON:
 
         # Lọc các đoạn trích có độ liên quan thực tế (Relevance Threshold & Anti-Drift Guardrail)
         RELEVANT_THRESHOLD = 0.42
+        matched_doc_id_set = set(matched_doc_ids)
         relevant_chunks = [
             c for c in reranked_chunks
-            if float(c.get("rerank_score", 0.0)) >= RELEVANT_THRESHOLD
-            and (float(c.get("lexical_score", 0.0)) > 0.04 or float(c.get("dense_score", 0.0)) >= 0.68 or c.get("exact_bonus", 0.0) > 0)
+            if (
+                float(c.get("rerank_score", 0.0)) >= RELEVANT_THRESHOLD
+                and (float(c.get("lexical_score", 0.0)) > 0.04 or float(c.get("dense_score", 0.0)) >= 0.68 or c.get("exact_bonus", 0.0) > 0)
+            )
+            or (
+                str(c.get("document_id")) in matched_doc_id_set
+                and float(c.get("dense_score", 0.0)) >= 0.25
+            )
         ]
+
+        # Nếu là câu hỏi tìm/thông tin file mà có chunk từ file khớp tên, giữ lại tối đa 5 chunk để LLM có đủ nội dung trả lời
+        if not relevant_chunks and matched_doc_id_set and candidate_chunks:
+            relevant_chunks = [
+                c for c in candidate_chunks if str(c.get("document_id")) in matched_doc_id_set
+            ][:5]
+
         reranked_chunks = relevant_chunks
 
         top_score = reranked_chunks[0].get("rerank_score", 0.0) if reranked_chunks else 0.0
@@ -497,7 +640,11 @@ BẮT BUỘC TRẢ VỀ JSON:
         context_parts = []
         for i, c in enumerate(reranked_chunks):
             c_doc_id = str(c.get("document_id", ""))
-            doc_label = f"Tài liệu #{c_doc_id} | " if c_doc_id else ""
+            c_doc_name = c.get("document_name") or (document_names.get(c_doc_id) if document_names else None)
+            if c_doc_name:
+                doc_label = f"Tài liệu: {c_doc_name} (#{c_doc_id}) | " if c_doc_id else f"Tài liệu: {c_doc_name} | "
+            else:
+                doc_label = f"Tài liệu #{c_doc_id} | " if c_doc_id else ""
             page_label = c.get('page_label', f"Trang {c.get('page_number', 1)}")
             context_parts.append(f"[Đoạn {i+1} - {doc_label}{page_label}]\n{c.get('text', '')}")
         context_str = "\n\n---\n\n".join(context_parts)
@@ -518,9 +665,13 @@ BẮT BUỘC TRẢ VỀ JSON:
 1. **TRỰC DIỆN, NGẮN GỌN**: Vào thẳng câu trả lời ngay từ câu đầu tiên. TUYỆT ĐỐI KHÔNG chào hỏi (CẤM "Chào bạn...", "Với tư cách là..."), KHÔNG kết luận xã giao.
 2. **KIỂM SOÁT PHẠM VI & ĐỐI TƯỢNG TÀI LIỆU (QUAN TRỌNG NHẤT)**:
    - Danh sách các tệp người dùng CÓ QUYỀN TRUY CẬP nằm trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG].
-   - Khi người dùng hỏi tóm tắt, tra cứu hoặc hỏi về một file/tài liệu cụ thể (ví dụ: "tóm tắt file...", "nội dung file...", "spect...", "tài liệu..."):
+   - **Khi người dùng tìm file, hỏi có file nào hay yêu cầu đưa/liệt kê file theo chủ đề** (ví dụ: "cho tôi file...", "tìm file...", "có file nào về...", ý định `FILE_METADATA_INQUIRY`):
+     + Bắt buộc kiểm tra kỹ danh sách tệp trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG].
+     + Nếu có tệp khớp tên hoặc chủ đề trong danh sách được phép: **CHỈ RA ĐÚNG TÊN TỆP ĐÓ** ngay lập tức (kể cả khi [NGỮ CẢNH TRÍCH XUẤT] rỗng hoặc chỉ có ít đoạn trích).
+     + Chỉ trả lời không tìm thấy khi trong danh sách được phép hoàn toàn KHÔNG CÓ tệp nào phù hợp.
+   - **Khi người dùng hỏi tóm tắt, tra cứu nội dung/điều khoản chi tiết bên trong một file cụ thể**:
      + Nếu tệp đó KHÔNG NẰM TRONG danh mục tài liệu được phép của người dùng, HOẶC
-     + [NGỮ CẢNH TRÍCH XUẤT] không có nội dung của tệp mà người dùng yêu cầu (hoặc rỗng / chỉ là các tệp không liên quan):
+     + [NGỮ CẢNH TRÍCH XUẤT] không có nội dung của tệp mà người dùng yêu cầu (và tệp đó không có dữ liệu trích xuất):
      => TUYỆT ĐỐI NGHIÊM CẤM lấy một tệp khác không liên quan trong danh sách để trả lời thay thế!
      => BẮT BUỘC trả lời: "Không tìm thấy nội dung tài liệu phù hợp trong phạm vi truy cập của bạn hoặc bạn không có quyền truy cập vào tài liệu này."
 3. **CHỈ NÊU TÊN TỆP**: Khi chỉ ra tệp chứa thông tin, chỉ ghi tên tệp. TUYỆT ĐỐI KHÔNG ghi thêm chú thích số thứ tự thừa như `(tài liệu số 1 trong danh sách)`.
@@ -589,6 +740,15 @@ BẮT BUỘC TRẢ VỀ JSON:
             )
         )
         final_answer = response.text
+        prompt_tokens = None
+        completion_tokens = None
+        total_tokens = None
+        if hasattr(response, "usage_metadata") and response.usage_metadata:
+            usage = response.usage_metadata
+            prompt_tokens = getattr(usage, "prompt_token_count", None)
+            completion_tokens = getattr(usage, "candidates_token_count", None)
+            if prompt_tokens is not None and completion_tokens is not None:
+                total_tokens = prompt_tokens + completion_tokens
 
         # -------------------------------------------------------------
         # 5. DYNAMIC FACT-CHECKING GUARDRAIL (Kiểm chứng ảo giác thực tế)
@@ -629,5 +789,8 @@ BẮT BUỘC TRẢ VỀ JSON:
             intent=detected_intent,
             groundednessScore=groundedness,
             reasoningTrace=traces,
-            sources=formatted_sources
+            sources=formatted_sources,
+            promptTokens=prompt_tokens,
+            completionTokens=completion_tokens,
+            totalTokens=total_tokens,
         )

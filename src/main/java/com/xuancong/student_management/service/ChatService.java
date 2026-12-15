@@ -59,9 +59,14 @@ public class ChatService {
 
     @Transactional
     public ChatSessionResponse getChatSession(Long sessionId) {
+        User currentUser = getAuthenticatedUser();
         return chatSessionRepository.findById(sessionId)
                 .map(session -> {
+                    if (currentUser != null && session.getUser() != null && !session.getUser().getId().equals(currentUser.getId())) {
+                        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem phiên trò chuyện này");
+                    }
                     List<ChatMessage> messages = chatMessageRepository.findBySession_IdOrderByCreatedAtAsc(session.getId());
+                    List<FileItem> activeFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
                     return ChatSessionResponse.builder()
                             .session(session.getId().toString())
                             .messages(
@@ -70,7 +75,7 @@ public class ChatService {
                                                     .id(msg.getId())
                                                     .messageId(msg.getId())
                                                     .role(msg.getRole() != null ? msg.getRole().name() : "USER")
-                                                    .content(resolveDocumentLinks(msg.getContent()))
+                                                    .content(resolveDocumentLinks(msg.getContent(), activeFiles))
                                                     .build())
                                             .toList()
                             )
@@ -90,7 +95,7 @@ public class ChatService {
 
         return sessions.stream()
                 .map(session -> {
-                    int messageCount = chatMessageRepository.findBySession_IdOrderByCreatedAtAsc(session.getId()).size();
+                    int messageCount = (int) chatMessageRepository.countBySession_Id(session.getId());
                     String docName = session.getDocumentName();
                     if (docName == null || docName.isBlank()) {
                         try {
@@ -124,8 +129,16 @@ public class ChatService {
 
     @Transactional
     public void deleteSession(Long sessionId) {
-        if (sessionId == null || !chatSessionRepository.existsById(sessionId)) {
+        if (sessionId == null) {
             return;
+        }
+        ChatSession session = chatSessionRepository.findById(sessionId).orElse(null);
+        if (session == null) {
+            return;
+        }
+        User currentUser = getAuthenticatedUser();
+        if (currentUser != null && session.getUser() != null && !session.getUser().getId().equals(currentUser.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa phiên trò chuyện này");
         }
 
         // Lấy danh sách message IDs thuộc session này
@@ -171,12 +184,33 @@ public class ChatService {
             }
             String targetFolderId = request.getFolderId();
 
-            if (targetFileId != null && !targetFileId.isBlank()) {
+            List<String> requestedFileIds = new ArrayList<>();
+            if (request.getFileIds() != null) {
+                request.getFileIds().stream().filter(id -> id != null && !id.isBlank()).forEach(requestedFileIds::add);
+            }
+            if (targetFileId != null && !targetFileId.isBlank() && !requestedFileIds.contains(targetFileId)) {
+                requestedFileIds.add(targetFileId);
+            }
+
+            List<String> requestedFolderIds = new ArrayList<>();
+            if (request.getFolderIds() != null) {
+                request.getFolderIds().stream()
+                        .filter(id -> id != null && !id.isBlank() && !"all".equalsIgnoreCase(id))
+                        .forEach(requestedFolderIds::add);
+            }
+            if (targetFolderId != null && !targetFolderId.isBlank() && !"all".equalsIgnoreCase(targetFolderId) && !requestedFolderIds.contains(targetFolderId)) {
+                requestedFolderIds.add(targetFolderId);
+            }
+
+            boolean hasMultiSelection = requestedFileIds.size() > 1 || requestedFolderIds.size() > 1 || (!requestedFileIds.isEmpty() && !requestedFolderIds.isEmpty());
+
+            if (!hasMultiSelection && requestedFileIds.size() == 1 && requestedFolderIds.isEmpty()) {
+                String singleFileId = requestedFileIds.get(0);
                 try {
-                    Long targetLong = Long.parseLong(targetFileId);
+                    Long targetLong = Long.parseLong(singleFileId);
                     FileItem targetFile = fileItemRepository.findById(targetLong).orElse(null);
                     if (targetFile != null && fileManagementService.hasFileAccess(targetFile, finalUser, PermissionLevel.VIEWER)) {
-                        allowedDocumentIds = List.of(targetFileId);
+                        allowedDocumentIds = List.of(singleFileId);
                         request.setDocumentId(targetLong);
                         try {
                             List<com.xuancong.student_management.entity.DocumentChunk> dbChunks = documentChunkRepository.findByFile_IdOrderByChunkIndexAsc(targetLong);
@@ -196,57 +230,68 @@ public class ChatService {
                         }
                     }
                 } catch (Exception ignored) {}
-            } else if (targetFolderId != null && !targetFolderId.isBlank() && !"all".equalsIgnoreCase(targetFolderId)) {
-                try {
-                    Long folderLong = Long.parseLong(targetFolderId);
-                    Set<Long> targetFolderIds = getFolderAndSubFolderIds(folderLong);
-                    List<FileItem> scopedFiles = activeFiles.stream()
-                            .filter(f -> f.getFolder() != null && targetFolderIds.contains(f.getFolder().getId()))
-                            .toList();
+            } else if (!requestedFileIds.isEmpty() || !requestedFolderIds.isEmpty()) {
+                Set<Long> scopedFileIdSet = new HashSet<>();
+                for (String fid : requestedFileIds) {
+                    try {
+                        scopedFileIdSet.add(Long.parseLong(fid));
+                    } catch (NumberFormatException ignored) {}
+                }
+                Set<Long> scopedFolderIdSet = new HashSet<>();
+                List<Folder> allFolders = folderRepository.findAll();
+                for (String fldId : requestedFolderIds) {
+                    try {
+                        scopedFolderIdSet.addAll(getFolderAndSubFolderIds(Long.parseLong(fldId), allFolders));
+                    } catch (NumberFormatException ignored) {}
+                }
 
-                    allowedDocumentIds = scopedFiles.stream()
-                            .map(FileItem::getId)
-                            .filter(Objects::nonNull)
-                            .map(String::valueOf)
-                            .distinct()
-                            .toList();
+                List<FileItem> scopedFiles = activeFiles.stream()
+                        .filter(f -> scopedFileIdSet.contains(f.getId()) || (f.getFolder() != null && scopedFolderIdSet.contains(f.getFolder().getId())))
+                        .toList();
 
-                    if (sourceName == null || sourceName.isBlank()) {
-                        Folder fld = folderRepository.findById(folderLong).orElse(null);
+                allowedDocumentIds = scopedFiles.stream()
+                        .map(FileItem::getId)
+                        .filter(Objects::nonNull)
+                        .map(String::valueOf)
+                        .distinct()
+                        .toList();
+
+                if ((sourceName == null || sourceName.isBlank()) && requestedFolderIds.size() == 1 && requestedFileIds.isEmpty()) {
+                    try {
+                        Folder fld = folderRepository.findById(Long.parseLong(requestedFolderIds.get(0))).orElse(null);
                         if (fld != null) sourceName = fld.getName();
-                    }
+                    } catch (Exception ignored) {}
+                }
 
-                    // Thu thập các đoạn trích nội dung THỰC TẾ từ nhiều tài liệu khác nhau trong thư mục (Diversity Content Sampling)
-                    List<String> contentSamples = new ArrayList<>();
-                    for (FileItem file : scopedFiles) {
-                        try {
-                            List<com.xuancong.student_management.entity.DocumentChunk> chunks = 
-                                    documentChunkRepository.findByFile_IdOrderByChunkIndexAsc(file.getId());
-                            if (chunks != null && !chunks.isEmpty()) {
-                                String sample = chunks.stream()
-                                        .limit(2)
-                                        .map(com.xuancong.student_management.entity.DocumentChunk::getContent)
-                                        .filter(Objects::nonNull)
-                                        .map(String::trim)
-                                        .filter(s -> !s.isBlank())
-                                        .collect(Collectors.joining(" "));
-                                if (!sample.isBlank()) {
-                                    if (sample.length() > 500) {
-                                        sample = sample.substring(0, 500) + "...";
-                                    }
-                                    contentSamples.add("[Nội dung thực tế từ tài liệu: " + file.getName() + "]:\n" + sample);
+                List<String> contentSamples = new ArrayList<>();
+                for (FileItem file : scopedFiles) {
+                    try {
+                        List<com.xuancong.student_management.entity.DocumentChunk> chunks =
+                                documentChunkRepository.findByFile_IdOrderByChunkIndexAsc(file.getId());
+                        if (chunks != null && !chunks.isEmpty()) {
+                            String sample = chunks.stream()
+                                    .limit(2)
+                                    .map(com.xuancong.student_management.entity.DocumentChunk::getContent)
+                                    .filter(Objects::nonNull)
+                                    .map(String::trim)
+                                    .filter(s -> !s.isBlank())
+                                    .collect(Collectors.joining(" "));
+                            if (!sample.isBlank()) {
+                                if (sample.length() > 500) {
+                                    sample = sample.substring(0, 500) + "...";
                                 }
+                                contentSamples.add("[Nội dung thực tế từ tài liệu: " + file.getName() + "]:\n" + sample);
                             }
-                        } catch (Exception ex) {
-                            log.debug("Skip chunk sample for file {}: {}", file.getId(), ex.getMessage());
                         }
-                        if (contentSamples.size() >= 8) break; // Lấy mẫu nội dung từ tối đa 8 tài liệu khác nhau
+                    } catch (Exception ex) {
+                        log.debug("Skip chunk sample for file {}: {}", file.getId(), ex.getMessage());
                     }
+                    if (contentSamples.size() >= 8) break;
+                }
 
-                    if (!contentSamples.isEmpty()) {
-                        request.setContextText(String.join("\n\n---\n\n", contentSamples));
-                    }
-                } catch (Exception ignored) {}
+                if (!contentSamples.isEmpty()) {
+                    request.setContextText(String.join("\n\n---\n\n", contentSamples));
+                }
             } else {
                 allowedDocumentIds = activeFiles.stream()
                         .map(FileItem::getId)
@@ -292,7 +337,7 @@ public class ChatService {
 
         User currentUser = getAuthenticatedUser();
         if (currentUser == null) {
-            currentUser = userRepository.findAll().stream().findFirst().orElse(null);
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để sử dụng trợ lý AI");
         }
 
         ChatSession chatSession = null;
@@ -300,6 +345,9 @@ public class ChatService {
             try {
                 Long sessionLong = Long.parseLong(chatRequest.sessionId());
                 chatSession = chatSessionRepository.findById(sessionLong).orElse(null);
+                if (chatSession != null && chatSession.getUser() != null && !chatSession.getUser().getId().equals(currentUser.getId())) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập phiên trò chuyện này");
+                }
             } catch (NumberFormatException ignored) {
             }
         }
@@ -350,9 +398,11 @@ public class ChatService {
         List<String> subFolderNames = new ArrayList<>();
         List<String> availableFiles = new ArrayList<>();
         List<String> forbiddenFiles = new ArrayList<>();
+        Map<String, String> documentNames = new java.util.LinkedHashMap<>();
+        List<FileItem> allActiveFiles = List.of();
 
         try {
-            List<FileItem> allActiveFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
+            allActiveFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
             final User finalUser = currentUser;
 
             // Permission-Aware RAG: Chỉ nạp các tài liệu mà người dùng có quyền VIEWER
@@ -373,12 +423,31 @@ public class ChatService {
             }
             String targetFolderId = chatRequest.folderId();
 
-            if (targetFileId != null && !targetFileId.isBlank()) {
+            List<String> requestedFileIds = new ArrayList<>();
+            if (chatRequest.fileIds() != null) {
+                chatRequest.fileIds().stream().filter(id -> id != null && !id.isBlank()).forEach(requestedFileIds::add);
+            }
+            if (targetFileId != null && !targetFileId.isBlank() && !requestedFileIds.contains(targetFileId)) {
+                requestedFileIds.add(targetFileId);
+            }
+
+            List<String> requestedFolderIds = new ArrayList<>();
+            if (chatRequest.folderIds() != null) {
+                chatRequest.folderIds().stream()
+                        .filter(id -> id != null && !id.isBlank() && !"all".equalsIgnoreCase(id))
+                        .forEach(requestedFolderIds::add);
+            }
+            if (targetFolderId != null && !targetFolderId.isBlank() && !"all".equalsIgnoreCase(targetFolderId) && !requestedFolderIds.contains(targetFolderId)) {
+                requestedFolderIds.add(targetFolderId);
+            }
+
+            if (requestedFileIds.size() == 1 && requestedFolderIds.isEmpty()) {
                 // =========================================================================
                 // TRƯỜNG HỢP 1: Hỏi đích danh theo 1 TÀI LIỆU (File)
                 // =========================================================================
+                String singleFileId = requestedFileIds.get(0);
                 try {
-                    Long targetLong = Long.parseLong(targetFileId);
+                    Long targetLong = Long.parseLong(singleFileId);
                     FileItem targetFile = fileItemRepository.findById(targetLong).orElse(null);
 
                     // BẮT BUỘC KIỂM TRA QUYỀN TRÊN TÀI LIỆU NÀY
@@ -392,61 +461,89 @@ public class ChatService {
                         );
                         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tra cứu nội dung từ tài liệu này qua AI");
                     }
-                    allowedDocumentIds = List.of(targetFileId);
+                    allowedDocumentIds = List.of(singleFileId);
                     availableFiles.add(targetFile.getName());
+                    documentNames.put(String.valueOf(targetFile.getId()), targetFile.getName());
                     if (targetFile.getFolder() != null) {
                         folderName = targetFile.getFolder().getName();
                     }
                 } catch (ResponseStatusException rse) {
                     throw rse;
                 } catch (NumberFormatException nfe) {
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mã tài liệu không hợp lệ: " + targetFileId);
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mã tài liệu không hợp lệ: " + singleFileId);
                 }
 
-            } else if (targetFolderId != null && !targetFolderId.isBlank() && !"all".equalsIgnoreCase(targetFolderId)) {
+            } else if (!requestedFileIds.isEmpty() || !requestedFolderIds.isEmpty()) {
                 // =========================================================================
-                // TRƯỜNG HỢP 2: Hỏi theo 1 THƯ MỤC cụ thể (Folder - bao gồm các thư mục con)
+                // TRƯỜNG HỢP 2: Hỏi theo 1 hoặc nhiều THƯ MỤC / NHIỀU TÀI LIỆU được chọn
                 // =========================================================================
-                try {
-                    Long folderLong = Long.parseLong(targetFolderId);
-                    Folder targetFolder = folderRepository.findById(folderLong).orElse(null);
-                    if (targetFolder != null) {
-                        folderName = targetFolder.getName();
+                Set<Long> selectedFileIdSet = new HashSet<>();
+                for (String fid : requestedFileIds) {
+                    try {
+                        Long fidLong = Long.parseLong(fid);
+                        FileItem f = fileItemRepository.findById(fidLong).orElse(null);
+                        if (f != null && !fileManagementService.hasFileAccess(f, finalUser, PermissionLevel.VIEWER)) {
+                            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tra cứu nội dung từ tài liệu \"" + f.getName() + "\" qua AI");
+                        }
+                        if (f != null) {
+                            selectedFileIdSet.add(fidLong);
+                        }
+                    } catch (NumberFormatException ignored) {}
+                }
+
+                List<Folder> allFolders = folderRepository.findAll();
+                Set<Long> targetFolderIds = new HashSet<>();
+                List<String> selectedFolderNames = new ArrayList<>();
+                for (String fldIdStr : requestedFolderIds) {
+                    try {
+                        Long folderLong = Long.parseLong(fldIdStr);
+                        allFolders.stream()
+                                .filter(fl -> fl.getId().equals(folderLong))
+                                .findFirst()
+                                .ifPresent(fl -> selectedFolderNames.add(fl.getName()));
+                        targetFolderIds.addAll(getFolderAndSubFolderIds(folderLong, allFolders));
+                        if (requestedFolderIds.size() == 1 && requestedFileIds.isEmpty()) {
+                            subFolderNames = allFolders.stream()
+                                    .filter(f -> f.getParent() != null && f.getParent().getId().equals(folderLong))
+                                    .map(Folder::getName)
+                                    .toList();
+                        }
+                    } catch (NumberFormatException nfe) {
+                        log.warn("Invalid folderId format: {}", fldIdStr);
                     }
-
-                    Set<Long> targetFolderIds = getFolderAndSubFolderIds(folderLong);
-
-                    // Lấy danh sách thư mục con trực tiếp
-                    List<Folder> allFolders = folderRepository.findAll();
-                    subFolderNames = allFolders.stream()
-                            .filter(f -> f.getParent() != null && f.getParent().getId().equals(folderLong))
-                            .map(Folder::getName)
-                            .toList();
-
-                    // CHỈ LỌC các file nằm trong thư mục này VÀ user phải có quyền VIEWER
-                    List<FileItem> scopedFiles = activeFiles.stream()
-                            .filter(f -> f.getFolder() != null && targetFolderIds.contains(f.getFolder().getId()))
-                            .toList();
-
-                    allowedDocumentIds = scopedFiles.stream()
-                            .map(FileItem::getId)
-                            .filter(Objects::nonNull)
-                            .map(String::valueOf)
-                            .distinct()
-                            .toList();
-
-                    availableFiles = scopedFiles.stream()
-                            .map(FileItem::getName)
-                            .filter(Objects::nonNull)
-                            .distinct()
-                            .toList();
-
-                    log.info("Chat scoped to folder ID {} ({}): Found {} permitted files for user {}", 
-                            folderLong, folderName, allowedDocumentIds.size(), finalUser != null ? finalUser.getEmail() : "anonymous");
-                } catch (NumberFormatException nfe) {
-                    log.warn("Invalid folderId format: {}", targetFolderId);
-                    allowedDocumentIds = List.of();
                 }
+
+                if (!selectedFolderNames.isEmpty()) {
+                    folderName = String.join(", ", selectedFolderNames);
+                } else {
+                    folderName = "Các tài liệu đã chọn";
+                }
+
+                List<FileItem> scopedFiles = activeFiles.stream()
+                        .filter(f -> selectedFileIdSet.contains(f.getId()) || (f.getFolder() != null && targetFolderIds.contains(f.getFolder().getId())))
+                        .toList();
+
+                allowedDocumentIds = scopedFiles.stream()
+                        .map(FileItem::getId)
+                        .filter(Objects::nonNull)
+                        .map(String::valueOf)
+                        .distinct()
+                        .toList();
+
+                availableFiles = scopedFiles.stream()
+                        .map(FileItem::getName)
+                        .filter(Objects::nonNull)
+                        .distinct()
+                        .toList();
+
+                for (FileItem sf : scopedFiles) {
+                    if (sf.getId() != null && sf.getName() != null) {
+                        documentNames.put(String.valueOf(sf.getId()), sf.getName());
+                    }
+                }
+
+                log.info("Chat scoped to {} files & {} folders: Found {} permitted files for user {}",
+                        requestedFileIds.size(), requestedFolderIds.size(), allowedDocumentIds.size(), finalUser.getEmail());
 
             } else {
                 // =========================================================================
@@ -465,6 +562,12 @@ public class ChatService {
                         .filter(Objects::nonNull)
                         .distinct()
                         .toList();
+
+                for (FileItem af : activeFiles) {
+                    if (af.getId() != null && af.getName() != null) {
+                        documentNames.put(String.valueOf(af.getId()), af.getName());
+                    }
+                }
             }
         } catch (ResponseStatusException rse) {
             throw rse;
@@ -499,6 +602,7 @@ public class ChatService {
                             .subFolderNames(subFolderNames)
                             .availableFiles(availableFiles)
                             .forbiddenFiles(forbiddenFiles)
+                            .documentNames(documentNames)
                             .build()
             );
         } catch (Exception e) {
@@ -509,7 +613,7 @@ public class ChatService {
         String answerText = ragResponse != null && ragResponse.answer() != null
                 ? ragResponse.answer()
                 : "Hệ thống AI đã nhận được câu hỏi của bạn: \"" + question + "\". Dữ liệu đang được phân tích.";
-        answerText = resolveDocumentLinks(answerText);
+        answerText = resolveDocumentLinks(answerText, allActiveFiles);
 
         ChatMessage assistantMessage = new ChatMessage();
         assistantMessage.setSession(chatSession);
@@ -562,9 +666,6 @@ public class ChatService {
                 if (docId != null) {
                     file = fileItemRepository.findById(docId).orElse(null);
                 }
-                if (file == null) {
-                    file = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc().stream().findFirst().orElse(null);
-                }
 
                 float scoreVal = sc.score() != null ? sc.score().floatValue() : 0.85f;
                 if (scoreVal > 1.0f && scoreVal <= 100.0f) {
@@ -588,21 +689,6 @@ public class ChatService {
                         sc.content(),
                         sc.score()
                 ));
-            }
-        } else if (ragResponse != null && ragResponse.groundednessScore() != null && ragResponse.groundednessScore() > 0) {
-            FileItem file = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc().stream().findFirst().orElse(null);
-            if (file != null) {
-                float scoreVal = ragResponse.groundednessScore().floatValue();
-                if (scoreVal > 1.0f && scoreVal <= 100.0f) {
-                    scoreVal = scoreVal / 100.0f;
-                }
-                ChatMessageCitation citation = new ChatMessageCitation();
-                citation.setMessage(assistantMessage);
-                citation.setFile(file);
-                citation.setChunkId("chunk-grounded-" + assistantMessage.getId());
-                citation.setPageLabel("Đoạn tổng hợp");
-                citation.setScore(scoreVal);
-                chatCitationRepository.save(citation);
             }
         }
 
@@ -652,12 +738,15 @@ public class ChatService {
      * Thu thập danh sách ID của thư mục gốc và toàn bộ các thư mục con phân cấp (đệ quy)
      */
     private Set<Long> getFolderAndSubFolderIds(Long rootFolderId) {
+        return getFolderAndSubFolderIds(rootFolderId, folderRepository.findAll());
+    }
+
+    private Set<Long> getFolderAndSubFolderIds(Long rootFolderId, List<Folder> allFolders) {
         Set<Long> result = new HashSet<>();
         if (rootFolderId == null) return result;
         result.add(rootFolderId);
 
         try {
-            List<Folder> allFolders = folderRepository.findAll();
             boolean added = true;
             while (added) {
                 added = false;
@@ -675,6 +764,10 @@ public class ChatService {
     }
 
     public String resolveDocumentLinks(String text) {
+        return resolveDocumentLinks(text, null);
+    }
+
+    public String resolveDocumentLinks(String text, List<FileItem> preloadedFiles) {
         if (text == null || text.isBlank()) {
             return text;
         }
@@ -682,7 +775,9 @@ public class ChatService {
             String result = text;
 
             // 1. Tự động nhận diện chính xác theo tên file thực tế trong hệ thống và gán link có fileId để click xem trước
-            List<FileItem> activeFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
+            List<FileItem> activeFiles = (preloadedFiles != null && !preloadedFiles.isEmpty())
+                    ? preloadedFiles
+                    : fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
             if (activeFiles != null && !activeFiles.isEmpty()) {
                 List<FileItem> sortedFiles = activeFiles.stream()
                         .filter(f -> f.getName() != null && !f.getName().isBlank())

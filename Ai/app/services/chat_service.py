@@ -44,7 +44,8 @@ Nhiệm vụ của bạn là hỗ trợ người dùng tra cứu, phân tích t�
      + Trình bày rõ ràng hoặc dưới dạng bảng Markdown, giữ nguyên số liệu chính xác trong tài liệu, không làm tròn sai lệch.
 
 3. **TRUNG THỰC VÀ BẢO MẬT PHẠM VI TRUY CẬP (RẤT QUAN TRỌNG)**:
-   - Khi người dùng hỏi về một file/tài liệu cụ thể mà không có trong danh mục tài liệu được phép hoặc không có trong ngữ cảnh trích xuất: TUYỆT ĐỐI KHÔNG dùng tài liệu khác để trả lời thay thế.
+   - Khi người dùng hỏi tìm file hoặc hỏi có file nào theo chủ đề: hãy kiểm tra danh mục tài liệu được phép trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG] và liệt kê đúng tên các tệp phù hợp.
+   - Khi người dùng hỏi về nội dung/chi tiết của một file/tài liệu cụ thể mà không có trong danh mục tài liệu được phép hoặc không có trong ngữ cảnh trích xuất: TUYỆT ĐỐI KHÔNG dùng tài liệu khác để trả lời thay thế.
    - Bắt buộc trả lời: *"Không tìm thấy nội dung tài liệu phù hợp trong các tài liệu bạn có quyền truy cập hoặc bạn không có quyền truy cập vào tài liệu này."*
    - Chỉ trả lời dựa trên thông tin thực tế trong các đoạn trích nội dung của đúng tài liệu liên quan.
    - Không tự suy diễn hay bịa đặt thông tin.
@@ -88,6 +89,7 @@ class ChatService:
                 available_files=getattr(request, "availableFiles", None),
                 forbidden_files=getattr(request, "forbiddenFiles", None),
                 context_text=getattr(request, "contextText", None),
+                document_names=getattr(request, "documentNames", None),
             )
             return RagResponse(
                 answer=workflow_res.answer,
@@ -114,7 +116,10 @@ class ChatService:
                         status=t.status
                     )
                     for t in workflow_res.reasoningTrace
-                ]
+                ],
+                promptTokens=workflow_res.promptTokens,
+                completionTokens=workflow_res.completionTokens,
+                totalTokens=workflow_res.totalTokens,
             )
 
         # =========================================================================
@@ -122,24 +127,55 @@ class ChatService:
         # =========================================================================
         query_vector = self.embedding_service.embed([request.question], is_query=True)[0]
 
-        # Lấy ứng viên rộng (top 25) từ Qdrant kèm bộ lọc phân quyền RBAC
+        # Lấy ứng viên rộng từ Qdrant kèm bộ lọc phân quyền RBAC
+        search_top_k = 40 if (request.documentId is None and request.allowedDocumentIds and len(request.allowedDocumentIds) > 1) else 25
         raw_hits = self.qdrant_service.search(
             query_vector=query_vector,
             document_id=request.documentId,
-            top_k=25,
+            top_k=search_top_k,
             allowed_document_ids=request.allowedDocumentIds,
             department_id=getattr(request, "departmentId", None),
             company_id=getattr(request, "companyId", None)
         )
 
+        doc_names = getattr(request, "documentNames", None)
+        matched_doc_ids = self.agent_engine._match_doc_ids_by_name(request.question, doc_names)
+        if matched_doc_ids and request.documentId is None:
+            if request.allowedDocumentIds is not None:
+                allowed_set = {str(d) for d in request.allowedDocumentIds}
+                matched_doc_ids = [d for d in matched_doc_ids if d in allowed_set]
+            if matched_doc_ids:
+                targeted_hits = self.qdrant_service.search(
+                    query_vector=query_vector,
+                    document_id=None,
+                    top_k=10,
+                    allowed_document_ids=matched_doc_ids,
+                    department_id=getattr(request, "departmentId", None),
+                    company_id=getattr(request, "companyId", None)
+                )
+                seen_ids = {str(h.get("id")) for h in raw_hits}
+                for th in targeted_hits:
+                    if str(th.get("id")) not in seen_ids:
+                        raw_hits.append(th)
+                        seen_ids.add(str(th.get("id")))
+
         # Áp dụng Hybrid Cross-Scoring Reranker (Dense + Lexical BM25 + Exact Match)
         reranked_hits = self.reranker_service.rerank(query=request.question, candidates=raw_hits)
         RELEVANT_THRESHOLD = 0.42
+        matched_doc_id_set = set(matched_doc_ids)
         relevant_hits = [
             hit for hit in reranked_hits
-            if float(hit.get("rerank_score", 0.0)) >= RELEVANT_THRESHOLD
-            and (float(hit.get("lexical_score", 0.0)) > 0.04 or float(hit.get("dense_score", 0.0)) >= 0.68 or hit.get("exact_bonus", 0.0) > 0)
+            if (
+                float(hit.get("rerank_score", 0.0)) >= RELEVANT_THRESHOLD
+                and (float(hit.get("lexical_score", 0.0)) > 0.04 or float(hit.get("dense_score", 0.0)) >= 0.68 or hit.get("exact_bonus", 0.0) > 0)
+            )
+            or (
+                str(hit.get("document_id")) in matched_doc_id_set
+                and float(hit.get("dense_score", 0.0)) >= 0.35
+            )
         ]
+        if not relevant_hits and matched_doc_id_set and raw_hits:
+            relevant_hits = [h for h in raw_hits if str(h.get("document_id")) in matched_doc_id_set][:3]
         top_hits = relevant_hits[:DEFAULT_TOP_K]
 
         sources = [
@@ -158,7 +194,11 @@ class ChatService:
         context_parts = []
         for i, s in enumerate(sources):
             s_doc_id = str(s.documentId) if s.documentId is not None else ""
-            doc_label = f"Tài liệu #{s_doc_id} | " if s_doc_id else ""
+            s_doc_name = doc_names.get(s_doc_id) if (doc_names and s_doc_id) else None
+            if s_doc_name:
+                doc_label = f"Tài liệu: {s_doc_name} (#{s_doc_id}) | "
+            else:
+                doc_label = f"Tài liệu #{s_doc_id} | " if s_doc_id else ""
             context_parts.append(f"[Trích đoạn {i+1} - {doc_label}Đoạn {s.chunkIndex or (i+1)}]\n{s.content}")
         context = "\n\n---\n\n".join(context_parts)
 

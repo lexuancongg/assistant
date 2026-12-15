@@ -3,6 +3,7 @@ package com.xuancong.student_management.dto.chat;
 import lombok.Builder;
 
 import java.util.List;
+import java.util.Map;
 
 @Builder
 public record RagRequest(
@@ -16,6 +17,7 @@ public record RagRequest(
         List<String> subFolderNames,
         List<String> availableFiles,
         List<String> forbiddenFiles,
+        Map<String, String> documentNames,
         String contextText
 ) {
     public record ChatHistoryMessage(

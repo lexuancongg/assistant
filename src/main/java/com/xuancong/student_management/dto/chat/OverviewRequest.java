@@ -13,6 +13,8 @@ import java.util.List;
 public class OverviewRequest {
     private String fileId;
     private String folderId;
+    private List<String> fileIds;
+    private List<String> folderIds;
     private Long documentId;
     private List<String> allowedDocumentIds;
     private String sourceName;

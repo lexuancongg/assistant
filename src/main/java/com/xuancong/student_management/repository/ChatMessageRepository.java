@@ -12,6 +12,7 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> {
     List<ChatMessage> findBySession_IdOrderByCreatedAtAsc(Long sessionId);
+    long countBySession_Id(Long sessionId);
     long countByRole(ChatRole role);
     long countByRoleAndCreatedAtAfter(ChatRole role, Instant after);
     long countByRoleAndCreatedAtBetween(ChatRole role, Instant from, Instant to);

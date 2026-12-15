@@ -182,6 +182,7 @@ function DriveAiContent() {
     const [allFolders, setAllFolders] = useState<any[]>([]);
     const [isSuggestedOpen, setIsSuggestedOpen] = useState(true);
     const [showAddSourceModal, setShowAddSourceModal] = useState(false);
+    const [sourceSearchQuery, setSourceSearchQuery] = useState('');
 
     // Preview file state
     const [previewFile, setPreviewFile] = useState<{ id: string | number; name: string; fileType?: string } | null>(null);
@@ -320,18 +321,25 @@ function DriveAiContent() {
         const hasDrive = activeSources.some((s) => s.type === 'drive' || s.id === 'all');
         const sourceName = activeSources.map((s) => s.name).join(', ') || 'Toàn bộ Drive';
 
-        const fileSource = activeSources.find((s) => s.type === 'file');
-        const folderSource = activeSources.find((s) => s.type === 'folder');
+        const fileSources = activeSources.filter((s) => s.type === 'file');
+        const folderSources = activeSources.filter((s) => s.type === 'folder');
 
         const req: any = {
             sourceName: hasDrive ? 'Toàn bộ Drive' : sourceName,
         };
         if (!hasDrive) {
-            if (fileSource) req.fileId = fileSource.id;
-            if (folderSource) req.folderId = folderSource.id;
+            if (fileSources.length > 0) {
+                req.fileId = fileSources[0].id;
+                req.fileIds = fileSources.map((s) => s.id);
+            }
+            if (folderSources.length > 0) {
+                const folderIds = folderSources.map((s) => s.folderId || s.id);
+                req.folderId = folderIds[0];
+                req.folderIds = folderIds;
+            }
         }
 
-        const sourceKey = `${req.sourceName}_${req.fileId || ''}_${req.folderId || ''}`;
+        const sourceKey = `${req.sourceName}_${(req.fileIds || []).join(',')}_${(req.folderIds || []).join(',')}`;
         if (lastOverviewKeyRef.current === sourceKey && overviewSummary) {
             return;
         }
@@ -496,8 +504,15 @@ function DriveAiContent() {
     };
 
     // Delete a session from history
-    const handleDeleteHistorySession = (id: string, e: React.MouseEvent) => {
+    const handleDeleteHistorySession = async (id: string, e: React.MouseEvent) => {
         e.stopPropagation();
+        if (/^\d+$/.test(id)) {
+            try {
+                await chatService.deleteSession(id);
+            } catch (err) {
+                console.warn('Failed to delete session on backend:', err);
+            }
+        }
         setChatSessions((prev) => {
             const filtered = prev.filter((s) => s.id !== id);
             try {
@@ -515,8 +530,12 @@ function DriveAiContent() {
     };
 
     // Clear all history
-    const handleClearAllHistory = () => {
+    const handleClearAllHistory = async () => {
         if (typeof window !== 'undefined' && window.confirm('Bạn có chắc chắn muốn xóa toàn bộ nhật ký hỏi đáp?')) {
+            const backendIds = chatSessions.map((s) => s.id).filter((id) => /^\d+$/.test(id));
+            if (backendIds.length > 0) {
+                await Promise.allSettled(backendIds.map((id) => chatService.deleteSession(id)));
+            }
             setChatSessions([]);
             try {
                 localStorage.removeItem('gemini_drive_chat_sessions_v2');
@@ -534,6 +553,12 @@ function DriveAiContent() {
         const query = (promptText || inputPrompt).trim();
         if (!query || isGenerating) return;
 
+        const activeSources = sources.filter((s) => s.checked);
+        if (activeSources.length === 0) {
+            toast.error('Vui lòng chọn ít nhất một nguồn tài liệu hoặc Toàn bộ Drive');
+            return;
+        }
+
         setInputPrompt('');
         if (textareaRef.current) {
             textareaRef.current.style.height = 'auto';
@@ -548,11 +573,13 @@ function DriveAiContent() {
         setMessages(currentMessagesWithUser);
         setIsGenerating(true);
 
-        const activeSources = sources.filter((s) => s.checked);
         const hasDriveScope = activeSources.some((s) => s.type === 'drive' || s.id === 'all');
-        const activeFileId = hasDriveScope ? undefined : activeSources.find((s) => s.type === 'file')?.id;
-        const activeFolderSource = hasDriveScope ? undefined : activeSources.find((s) => s.type === 'folder');
-        const activeFolderId = activeFolderSource ? (activeFolderSource.folderId || activeFolderSource.id) : undefined;
+        const activeFileIds = hasDriveScope ? [] : activeSources.filter((s) => s.type === 'file').map((s) => s.id);
+        const activeFolderIds = hasDriveScope
+            ? []
+            : activeSources.filter((s) => s.type === 'folder').map((s) => s.folderId || s.id);
+        const activeFileId = activeFileIds[0];
+        const activeFolderId = activeFolderIds[0];
 
         try {
             // Nạp toàn bộ lịch sử hội thoại trước câu hỏi hiện tại
@@ -565,6 +592,8 @@ function DriveAiContent() {
                 sessionId: sessionId,
                 fileId: activeFileId,
                 folderId: activeFolderId,
+                fileIds: activeFileIds.length > 0 ? activeFileIds : undefined,
+                folderIds: activeFolderIds.length > 0 ? activeFolderIds : undefined,
                 question: query,
                 mode: executionMode,
                 modelProvider: 'gemini',
@@ -1184,6 +1213,17 @@ function DriveAiContent() {
                                 Chọn tài liệu hoặc phạm vi để thêm vào ngữ cảnh:
                             </p>
 
+                            <div className="relative">
+                                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                <input
+                                    type="text"
+                                    value={sourceSearchQuery}
+                                    onChange={(e) => setSourceSearchQuery(e.target.value)}
+                                    placeholder="Tìm kiếm thư mục hoặc tài liệu..."
+                                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl outline-none focus:border-blue-500"
+                                />
+                            </div>
+
                             {/* Option 1: Toàn bộ Drive */}
                             {(() => {
                                 const hasDrive = sources.some((s) => s.type === 'drive' || s.id === 'all');
@@ -1220,7 +1260,10 @@ function DriveAiContent() {
                             })()}
 
                             {/* Option 2: Folders */}
-                            {allFolders.slice(0, 5).map((folder) => {
+                            {allFolders
+                                .filter((folder) => !sourceSearchQuery.trim() || folder.name?.toLowerCase().includes(sourceSearchQuery.trim().toLowerCase()))
+                                .slice(0, 30)
+                                .map((folder) => {
                                 const isAdded = sources.some((s) => s.id.toString() === folder.id.toString());
                                 return (
                                     <div
@@ -1260,7 +1303,10 @@ function DriveAiContent() {
                             })}
 
                             {/* Option 3: Files */}
-                            {allFiles.slice(0, 10).map((file) => {
+                            {allFiles
+                                .filter((file) => !sourceSearchQuery.trim() || file.name?.toLowerCase().includes(sourceSearchQuery.trim().toLowerCase()))
+                                .slice(0, 50)
+                                .map((file) => {
                                 const isAdded = sources.some((s) => s.id.toString() === file.id.toString());
                                 return (
                                     <div

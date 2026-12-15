@@ -45,9 +45,9 @@ public class AiService {
                 log.info("File marked as AI indexed: {}", fileId);
             });
         } catch (Exception e) {
-            log.warn("AI extraction via Python service failed for file {}, marking indexed locally: {}", fileId, e.getMessage());
+            log.error("AI extraction via Python service failed for file {}: {}", fileId, e.getMessage());
             fileItemRepository.findById(fileId).ifPresent(file -> {
-                file.setAiIndexed(true);
+                file.setAiIndexed(false);
                 fileItemRepository.save(file);
             });
         }

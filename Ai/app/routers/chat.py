@@ -41,6 +41,10 @@ def agent_chat_endpoint(request: RagRequest):
             forbidden_files=getattr(request, "forbiddenFiles", None),
             history=getattr(request, "history", None),
             model_provider=getattr(request, "modelProvider", "gemini"),
+            folder_name=getattr(request, "folderName", None),
+            sub_folder_names=getattr(request, "subFolderNames", None),
+            context_text=getattr(request, "contextText", None),
+            document_names=getattr(request, "documentNames", None),
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
