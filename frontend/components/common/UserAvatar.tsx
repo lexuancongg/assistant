@@ -61,12 +61,16 @@ export default function UserAvatar({
     const [cachedUser, setCachedUser] = useState<{ avatarUrl?: string; name?: string; email?: string } | null>(null);
     const [imgFailed, setImgFailed] = useState(false);
 
-    // Sync current logged in user's info from localStorage
+    useEffect(() => {
+        setImgFailed(false);
+    }, [propAvatarUrl, cachedUser?.avatarUrl]);
+
+    // Sync current logged in user's info from localStorage/sessionStorage
     useEffect(() => {
         const loadCurrentUser = () => {
             try {
                 if (typeof window !== 'undefined') {
-                    const stored = window.localStorage.getItem('user');
+                    const stored = window.localStorage.getItem('user') || window.sessionStorage.getItem('user');
                     if (stored) {
                         const parsed = JSON.parse(stored);
                         setCachedUser({

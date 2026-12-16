@@ -45,11 +45,12 @@ export function CreateFolderModal({ parentFolderName, onClose, onCreate }: Creat
     const handleSubmit = async () => {
         if (!name.trim() || submitting) return;
         setSubmitting(true);
+        setError(null);
         try {
             await onCreate(name.trim());
             onClose();
         } catch (err: any) {
-            // Error is presented via Google Drive snackbar toast
+            setError(err?.message || 'Không thể tạo thư mục');
         } finally {
             setSubmitting(false);
         }
@@ -63,11 +64,15 @@ export function CreateFolderModal({ parentFolderName, onClose, onCreate }: Creat
                     autoFocus
                     type="text"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                        setName(e.target.value);
+                        if (error) setError(null);
+                    }}
                     onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
                     placeholder="Nhập tên thư mục"
                     className="mt-1.5 w-full px-3 py-2 rounded-lg border border-gray-200 text-sm text-gray-800 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-colors"
                 />
+                {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
                 <p className="mt-2 text-xs text-gray-400">
                     Thư mục sẽ được tạo trong <span className="text-gray-600 font-medium">{parentFolderName}</span>
                 </p>
@@ -112,11 +117,12 @@ export function RenameFolderModal({ currentName, onClose, onRename }: RenameFold
     const handleSubmit = async () => {
         if (!name.trim() || name.trim() === currentName || submitting) return;
         setSubmitting(true);
+        setError(null);
         try {
             await onRename(name.trim());
             onClose();
         } catch (err: any) {
-            // Error is presented via Google Drive snackbar toast
+            setError(err?.message || 'Không thể đổi tên thư mục');
         } finally {
             setSubmitting(false);
         }
@@ -130,11 +136,15 @@ export function RenameFolderModal({ currentName, onClose, onRename }: RenameFold
                     autoFocus
                     type="text"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    onChange={(e) => {
+                        setName(e.target.value);
+                        if (error) setError(null);
+                    }}
                     onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
                     placeholder="Nhập tên thư mục mới"
                     className="mt-1.5 w-full px-3 py-2 rounded-lg border border-gray-200 text-sm text-gray-800 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-colors"
                 />
+                {error && <p className="mt-1.5 text-xs text-red-600">{error}</p>}
             </div>
             <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-gray-100">
                 <button

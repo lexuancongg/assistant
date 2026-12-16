@@ -1,8 +1,21 @@
 'use client';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { X, Users, UserPlus, Trash2, Search, Check, AlertTriangle, Loader2, Pencil } from 'lucide-react';
 import { UserDto } from '@/services/user/userService';
 import type { DepartmentRole } from '@/lib/types';
+import UserAvatar from '@/components/common/UserAvatar';
+
+function useEscapeClose(onClose: () => void, disabled = false) {
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && !disabled) {
+                onClose();
+            }
+        };
+        document.addEventListener('keydown', handleKeyDown);
+        return () => document.removeEventListener('keydown', handleKeyDown);
+    }, [onClose, disabled]);
+}
 
 // ── Modal Tạo phòng ban ──
 interface CreateDepartmentModalProps {
@@ -13,6 +26,7 @@ interface CreateDepartmentModalProps {
 export function CreateDepartmentModal({ onClose, onCreate }: CreateDepartmentModalProps) {
     const [name, setName] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    useEscapeClose(onClose, submitting);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -21,29 +35,31 @@ export function CreateDepartmentModal({ onClose, onCreate }: CreateDepartmentMod
         try {
             await onCreate(name.trim());
             onClose();
+        } catch {
+            // Error toast handled by parent
         } finally {
             setSubmitting(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={onClose}>
-            <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-100" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl overflow-hidden border border-gray-100 dark:border-neutral-800" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-neutral-800">
                     <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center">
                             <Users className="w-4 h-4" />
                         </div>
-                        <h3 className="text-base font-semibold text-gray-900">Tạo phòng ban mới</h3>
+                        <h3 className="text-base font-semibold text-gray-900 dark:text-[#E3E3E3]">Tạo phòng ban mới</h3>
                     </div>
-                    <button onClick={onClose} className="p-1 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition">
+                    <button onClick={onClose} disabled={submitting} className="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-neutral-800 text-gray-400 hover:text-gray-600 dark:hover:text-neutral-200 transition">
                         <X className="w-4 h-4" />
                     </button>
                 </div>
 
                 <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
                     <div>
-                        <label className="text-xs font-semibold text-gray-700 uppercase tracking-wider block mb-1.5">
+                        <label className="text-xs font-semibold text-gray-700 dark:text-neutral-300 uppercase tracking-wider block mb-1.5">
                             Tên phòng ban <span className="text-red-500">*</span>
                         </label>
                         <input
@@ -52,17 +68,17 @@ export function CreateDepartmentModal({ onClose, onCreate }: CreateDepartmentMod
                             value={name}
                             onChange={(e) => setName(e.target.value)}
                             placeholder="Ví dụ: Phòng Kỹ thuật, Phòng Nhân sự..."
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-white dark:bg-[#282A2C] text-gray-900 dark:text-[#E3E3E3] text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 transition"
                             required
                         />
                     </div>
 
-                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100">
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100 dark:border-neutral-800">
                         <button
                             type="button"
                             onClick={onClose}
                             disabled={submitting}
-                            className="px-4 py-2 rounded-xl border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
+                            className="px-4 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 text-sm font-medium text-gray-700 dark:text-neutral-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition disabled:opacity-50"
                         >
                             Hủy
                         </button>
@@ -101,6 +117,7 @@ export function AddMemberModal({
     const [selectedUserId, setSelectedUserId] = useState<string | number>('');
     const [selectedRole, setSelectedRole] = useState<DepartmentRole>('Thành viên');
     const [submitting, setSubmitting] = useState(false);
+    useEscapeClose(onClose, submitting);
 
     const availableUsers = useMemo(() => {
         const existingSet = new Set(existingMemberIds.map(String));
@@ -123,25 +140,27 @@ export function AddMemberModal({
         try {
             await onAdd(selectedUserId, selectedRole);
             onClose();
+        } catch {
+            // Error toast handled by parent
         } finally {
             setSubmitting(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={onClose}>
-            <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-100 flex flex-col max-h-[85vh]" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 shrink-0">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-lg bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl overflow-hidden border border-gray-100 dark:border-neutral-800 flex flex-col max-h-[85vh]" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-neutral-800 shrink-0">
                     <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center">
                             <UserPlus className="w-4 h-4" />
                         </div>
                         <div>
-                            <h3 className="text-base font-semibold text-gray-900">Thêm thành viên</h3>
-                            <p className="text-xs text-gray-400">Vào phòng ban <span className="font-medium text-gray-700">{departmentName}</span></p>
+                            <h3 className="text-base font-semibold text-gray-900 dark:text-[#E3E3E3]">Thêm thành viên</h3>
+                            <p className="text-xs text-gray-400">Vào phòng ban <span className="font-medium text-gray-700 dark:text-neutral-200">{departmentName}</span></p>
                         </div>
                     </div>
-                    <button onClick={onClose} className="p-1 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition">
+                    <button onClick={onClose} disabled={submitting} className="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-neutral-800 text-gray-400 hover:text-gray-600 dark:hover:text-neutral-200 transition">
                         <X className="w-4 h-4" />
                     </button>
                 </div>
@@ -156,25 +175,25 @@ export function AddMemberModal({
                                 value={search}
                                 onChange={(e) => setSearch(e.target.value)}
                                 placeholder="Tìm theo tên hoặc email người dùng..."
-                                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-200 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition"
+                                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-white dark:bg-[#282A2C] text-gray-900 dark:text-[#E3E3E3] text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 transition"
                             />
                         </div>
 
                         {/* Role Selection */}
-                        <div className="flex items-center justify-between bg-gray-50 px-4 py-2.5 rounded-xl">
-                            <span className="text-xs font-semibold text-gray-700">Vai trò trong phòng ban:</span>
+                        <div className="flex items-center justify-between bg-gray-50 dark:bg-[#282A2C] px-4 py-2.5 rounded-xl">
+                            <span className="text-xs font-semibold text-gray-700 dark:text-neutral-300">Vai trò trong phòng ban:</span>
                             <select
                                 value={selectedRole}
                                 onChange={(e) => setSelectedRole(e.target.value as DepartmentRole)}
-                                className="bg-white border border-gray-200 rounded-lg text-xs font-medium px-3 py-1.5 text-gray-700 outline-none focus:ring-1 focus:ring-blue-500"
+                                className="bg-white dark:bg-[#1E1F20] border border-gray-200 dark:border-neutral-700 rounded-lg text-xs font-medium px-3 py-1.5 text-gray-700 dark:text-neutral-200 outline-none focus:ring-1 focus:ring-blue-500"
                             >
                                 <option value="Thành viên">Thành viên</option>
-                                <option value="Trưởng phòng">Trưởng phòng</option>
+                                <option value="Quản lý">Quản lý</option>
                             </select>
                         </div>
 
                         {/* User List */}
-                        <div className="flex-1 overflow-y-auto border border-gray-100 rounded-xl divide-y divide-gray-50 min-h-[180px] max-h-[260px]">
+                        <div className="flex-1 overflow-y-auto border border-gray-100 dark:border-neutral-800 rounded-xl divide-y divide-gray-50 dark:divide-neutral-800/60 min-h-[180px] max-h-[260px]">
                             {filteredUsers.map((u) => {
                                 const isSelected = selectedUserId === u.id;
                                 return (
@@ -182,16 +201,17 @@ export function AddMemberModal({
                                         key={u.id}
                                         onClick={() => setSelectedUserId(u.id)}
                                         className={`flex items-center gap-3 px-4 py-2.5 cursor-pointer transition ${
-                                            isSelected ? 'bg-blue-50/80' : 'hover:bg-gray-50'
+                                            isSelected ? 'bg-blue-50/80 dark:bg-blue-900/20' : 'hover:bg-gray-50 dark:hover:bg-neutral-800/50'
                                         }`}
                                     >
-                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
-                                            isSelected ? 'bg-blue-600 text-white' : 'bg-blue-100 text-blue-700'
-                                        }`}>
-                                            {u.avatarInitial || u.name?.charAt(0) || '?'}
-                                        </div>
+                                        <UserAvatar
+                                            name={u.name}
+                                            email={u.email}
+                                            avatarUrl={u.avatarUrl}
+                                            size="md"
+                                        />
                                         <div className="flex-1 min-w-0">
-                                            <p className={`text-sm font-medium truncate ${isSelected ? 'text-blue-900' : 'text-gray-900'}`}>{u.name}</p>
+                                            <p className={`text-sm font-medium truncate ${isSelected ? 'text-blue-900 dark:text-blue-300' : 'text-gray-900 dark:text-[#E3E3E3]'}`}>{u.name}</p>
                                             <p className="text-xs text-gray-400 truncate">{u.email}</p>
                                         </div>
                                         {isSelected && (
@@ -210,12 +230,12 @@ export function AddMemberModal({
                         </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-gray-100 shrink-0 bg-gray-50/50">
+                    <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-gray-100 dark:border-neutral-800 shrink-0 bg-gray-50/50 dark:bg-[#1E1F20]">
                         <button
                             type="button"
                             onClick={onClose}
                             disabled={submitting}
-                            className="px-4 py-2 rounded-xl border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
+                            className="px-4 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 text-sm font-medium text-gray-700 dark:text-neutral-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition disabled:opacity-50"
                         >
                             Hủy
                         </button>
@@ -249,32 +269,36 @@ export function ConfirmDeleteMemberModal({
     onConfirm
 }: ConfirmDeleteMemberModalProps) {
     const [submitting, setSubmitting] = useState(false);
+    useEscapeClose(onClose, submitting);
 
     const handleConfirm = async () => {
+        if (submitting) return;
         setSubmitting(true);
         try {
             await onConfirm();
             onClose();
+        } catch {
+            // Error toast handled by parent
         } finally {
             setSubmitting(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={onClose}>
-            <div className="w-full max-w-sm bg-white rounded-2xl shadow-2xl p-6 border border-gray-100 flex flex-col items-center text-center" onClick={(e) => e.stopPropagation()}>
-                <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-500 flex items-center justify-center mb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-sm bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl p-6 border border-gray-100 dark:border-neutral-800 flex flex-col items-center text-center" onClick={(e) => e.stopPropagation()}>
+                <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-900/20 text-red-500 flex items-center justify-center mb-4">
                     <AlertTriangle className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-semibold text-gray-900 mb-1">Xóa thành viên?</h3>
-                <p className="text-xs text-gray-500 mb-6 leading-relaxed">
-                    Bạn có chắc chắn muốn xóa <span className="font-semibold text-gray-800">{memberName}</span> khỏi phòng ban <span className="font-semibold text-gray-800">{departmentName}</span>?
+                <h3 className="text-base font-semibold text-gray-900 dark:text-[#E3E3E3] mb-1">Xóa thành viên?</h3>
+                <p className="text-xs text-gray-500 dark:text-neutral-400 mb-6 leading-relaxed">
+                    Bạn có chắc chắn muốn xóa <span className="font-semibold text-gray-800 dark:text-neutral-200">{memberName}</span> khỏi phòng ban <span className="font-semibold text-gray-800 dark:text-neutral-200">{departmentName}</span>?
                 </p>
                 <div className="flex items-center gap-2.5 w-full">
                     <button
                         onClick={onClose}
                         disabled={submitting}
-                        className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
+                        className="flex-1 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 text-sm font-medium text-gray-700 dark:text-neutral-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition disabled:opacity-50"
                     >
                         Hủy
                     </button>
@@ -302,6 +326,7 @@ interface RenameDepartmentModalProps {
 export function RenameDepartmentModal({ department, onClose, onRename }: RenameDepartmentModalProps) {
     const [name, setName] = useState(department.name);
     const [submitting, setSubmitting] = useState(false);
+    useEscapeClose(onClose, submitting);
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -311,29 +336,31 @@ export function RenameDepartmentModal({ department, onClose, onRename }: RenameD
         try {
             await onRename(trimmed);
             onClose();
+        } catch {
+            // Error toast handled by parent
         } finally {
             setSubmitting(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={onClose}>
-            <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-gray-100" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl overflow-hidden border border-gray-100 dark:border-neutral-800" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-neutral-800">
                     <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center">
                             <Pencil className="w-4 h-4" />
                         </div>
-                        <h3 className="text-base font-semibold text-gray-900">Đổi tên phòng ban</h3>
+                        <h3 className="text-base font-semibold text-gray-900 dark:text-[#E3E3E3]">Đổi tên phòng ban</h3>
                     </div>
-                    <button onClick={onClose} className="p-1 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition">
+                    <button onClick={onClose} disabled={submitting} className="p-1 rounded-lg hover:bg-gray-100 dark:hover:bg-neutral-800 text-gray-400 hover:text-gray-600 dark:hover:text-neutral-200 transition">
                         <X className="w-4 h-4" />
                     </button>
                 </div>
 
                 <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
                     <div>
-                        <label className="text-xs font-semibold text-gray-700 uppercase tracking-wider block mb-1.5">
+                        <label className="text-xs font-semibold text-gray-700 dark:text-neutral-300 uppercase tracking-wider block mb-1.5">
                             Tên phòng ban mới <span className="text-red-500">*</span>
                         </label>
                         <input
@@ -342,16 +369,17 @@ export function RenameDepartmentModal({ department, onClose, onRename }: RenameD
                             value={name}
                             onChange={(e) => setName(e.target.value)}
                             placeholder="Nhập tên phòng ban mới..."
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 transition"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-white dark:bg-[#282A2C] text-gray-900 dark:text-[#E3E3E3] text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 transition"
                             required
                         />
                     </div>
 
-                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100">
+                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100 dark:border-neutral-800">
                         <button
                             type="button"
                             onClick={onClose}
-                            className="px-4 py-2 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-100 transition"
+                            disabled={submitting}
+                            className="px-4 py-2 rounded-xl text-sm font-medium text-gray-600 dark:text-neutral-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition"
                         >
                             Hủy
                         </button>
@@ -383,26 +411,30 @@ export function ConfirmDeleteDepartmentModal({
     onConfirm,
 }: ConfirmDeleteDepartmentModalProps) {
     const [submitting, setSubmitting] = useState(false);
+    useEscapeClose(onClose, submitting);
 
     const handleConfirm = async () => {
+        if (submitting) return;
         setSubmitting(true);
         try {
             await onConfirm();
             onClose();
+        } catch {
+            // Error toast handled by parent
         } finally {
             setSubmitting(false);
         }
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={onClose}>
-            <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-6 border border-gray-100 flex flex-col items-center text-center" onClick={(e) => e.stopPropagation()}>
-                <div className="w-12 h-12 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl p-6 border border-gray-100 dark:border-neutral-800 flex flex-col items-center text-center" onClick={(e) => e.stopPropagation()}>
+                <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-900/20 text-red-600 flex items-center justify-center mb-4">
                     <AlertTriangle className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-gray-900 mb-1.5">Xóa phòng ban</h3>
-                <p className="text-xs text-gray-500 mb-6 leading-relaxed">
-                    Bạn có chắc chắn muốn xóa phòng ban <span className="font-semibold text-gray-800">{department.name}</span>?
+                <h3 className="text-base font-bold text-gray-900 dark:text-[#E3E3E3] mb-1.5">Xóa phòng ban</h3>
+                <p className="text-xs text-gray-500 dark:text-neutral-400 mb-6 leading-relaxed">
+                    Bạn có chắc chắn muốn xóa phòng ban <span className="font-semibold text-gray-800 dark:text-neutral-200">{department.name}</span>?
                     <br />
                     Các nhân viên trong phòng ban này sẽ được chuyển về trạng thái không thuộc phòng ban nào.
                 </p>
@@ -410,7 +442,7 @@ export function ConfirmDeleteDepartmentModal({
                     <button
                         onClick={onClose}
                         disabled={submitting}
-                        className="flex-1 py-2.5 rounded-xl border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50 transition disabled:opacity-50 cursor-pointer"
+                        className="flex-1 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 text-sm font-medium text-gray-700 dark:text-neutral-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition disabled:opacity-50 cursor-pointer"
                     >
                         Hủy
                     </button>

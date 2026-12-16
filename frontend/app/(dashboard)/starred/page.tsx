@@ -10,11 +10,11 @@ import {
     Sparkles,
     Folder,
     Download,
-    Edit3,
     MoreVertical,
     Trash2,
     ExternalLink,
     Share2,
+    Link2,
     X,
     ChevronDown,
     ArrowUp,
@@ -30,12 +30,13 @@ import {
     Archive,
     Image as ImageIcon,
     Headphones,
-    FolderOpen,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { FileItemDto } from '@/services/files/fileManagementService';
+import ShareModal from '@/components/files/permissions/ShareModal';
+import apiClient, { API_ROOT, normalizeUrl } from '@/utils/api/apiClientFixed';
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import UserAvatar from '@/components/common/UserAvatar';
 
@@ -124,28 +125,9 @@ function getFileTypeConfig(extOrType: string) {
     };
 }
 
-// Generate pastel avatar background color based on name
-function getAvatarColor(name: string) {
-    const colors = [
-        'bg-[#0b57d0] text-white',
-        'bg-indigo-600 text-white',
-        'bg-purple-600 text-white',
-        'bg-rose-600 text-white',
-        'bg-amber-600 text-white',
-        'bg-emerald-600 text-white',
-        'bg-teal-600 text-white',
-        'bg-slate-700 text-white',
-    ];
-    let hash = 0;
-    for (let i = 0; i < (name || '').length; i++) {
-        hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    return colors[Math.abs(hash) % colors.length];
-}
-
 // Format date in Google Drive style (Vietnamese)
 function formatGoogleDriveDate(dateStr?: string): string {
-    if (!dateStr) return '5 thg 5';
+    if (!dateStr) return '—';
 
     const ddmmyyyyMatch = dateStr.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
     let date: Date;
@@ -160,7 +142,7 @@ function formatGoogleDriveDate(dateStr?: string): string {
         date = new Date(dateStr);
     }
 
-    if (isNaN(date.getTime())) return '5 thg 5';
+    if (isNaN(date.getTime())) return '—';
 
     const now = new Date();
     const isToday = date.toDateString() === now.toDateString();
@@ -205,7 +187,7 @@ export default function StarredPage() {
     const router = useRouter();
 
     // Current user context
-    const [currentUser, setCurrentUser] = useState<{ id?: string; name?: string; email?: string; avatarUrl?: string }>({});
+    const [currentUser, setCurrentUser] = useState<{ id?: string; name?: string; email?: string; role?: string; avatarUrl?: string }>({});
 
     // Starred IDs & Files state
     const [starredIds, setStarredIds] = useState<string[]>([]);
@@ -235,24 +217,50 @@ export default function StarredPage() {
 
     // Context menu
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: FileItemDto } | null>(null);
+    const [openedFilesMap, setOpenedFilesMap] = useState<Record<string, number>>({});
+    const [sharedFileIds, setSharedFileIds] = useState<string[]>([]);
+    const [shareTarget, setShareTarget] = useState<{ isOpen: boolean; fileId?: string | number; fileName?: string }>({ isOpen: false });
 
-    // Load current user
+    const starredStorageKey = useMemo(() => {
+        const email = (currentUser.email || '').trim().toLowerCase();
+        return email ? `starred_file_ids_${email}` : 'starred_file_ids';
+    }, [currentUser.email]);
+
+    const isAdmin =
+        currentUser?.role?.toUpperCase() === 'ADMIN' ||
+        currentUser?.role?.toUpperCase() === 'ROLE_ADMIN';
+
+    // Load current user (localStorage, sessionStorage & /api/v1/auth/me)
     useEffect(() => {
         if (typeof window !== 'undefined') {
-            const rawUser = localStorage.getItem('user');
+            const rawUser = localStorage.getItem('user') || sessionStorage.getItem('user');
             if (rawUser) {
                 try {
                     const parsed = JSON.parse(rawUser);
                     setCurrentUser(parsed);
                 } catch {}
             }
-            const authUsername = localStorage.getItem('authUsername');
+            const authUsername = localStorage.getItem('authUsername') || sessionStorage.getItem('authUsername');
             if (authUsername) {
-                setCurrentUser((prev) => ({ ...prev, email: authUsername }));
+                setCurrentUser((prev) => ({ ...prev, email: prev.email || authUsername }));
             }
 
             const savedView = localStorage.getItem('starred_view_mode') as 'list' | 'grid' | null;
             if (savedView) setViewMode(savedView);
+
+            apiClient
+                .get(`${API_ROOT}/api/v1/auth/me`)
+                .then((res) => (res.ok ? res.json() : null))
+                .then((data) => {
+                    if (data?.authenticated && data?.user) {
+                        setCurrentUser({
+                            name: data.user.name,
+                            email: data.user.email,
+                            role: data.user.role ? data.user.role.replace('ROLE_', '') : 'USER',
+                        });
+                    }
+                })
+                .catch(() => {});
         }
     }, []);
 
@@ -263,27 +271,40 @@ export default function StarredPage() {
         } catch {}
     };
 
-    // Load starred IDs & all files
+    // Load starred IDs & all files (DB is source of truth)
     const loadData = async () => {
         setLoading(true);
         try {
-            // Load starred IDs from localStorage & DB
-            let currentStarred: string[] = [];
-            const localStored = localStorage.getItem('starred_file_ids');
-            if (localStored) {
-                try {
-                    currentStarred = JSON.parse(localStored);
-                } catch {}
-            }
-
-            const [dbStarred, allFiles] = await Promise.all([
-                fileManagementService.getStarredFileIds().catch(() => []),
-                fileManagementService.getActiveFiles().catch(() => []),
+            const [dbStarredRes, allFilesRes, sharedRes, openedRes] = await Promise.allSettled([
+                fileManagementService.getStarredFileIds(),
+                fileManagementService.getActiveFiles(),
+                fileManagementService.getSharedWithMeFiles(),
+                fileManagementService.getOpenedFilesMap(),
             ]);
 
-            const mergedStarred = Array.from(new Set([...currentStarred, ...dbStarred.map(String)]));
-            setStarredIds(mergedStarred);
-            setFiles(allFiles);
+            if (dbStarredRes.status === 'rejected' || allFilesRes.status === 'rejected') {
+                toast.error('Không thể tải danh sách tệp có gắn dấu sao');
+            }
+
+            const dbStarred = dbStarredRes.status === 'fulfilled' ? dbStarredRes.value.map(String) : [];
+            const activeFiles = allFilesRes.status === 'fulfilled' ? allFilesRes.value : [];
+            const sharedFiles = sharedRes.status === 'fulfilled' ? sharedRes.value : [];
+            const openedMap = openedRes.status === 'fulfilled' ? openedRes.value : {};
+
+            // Merge sharedFiles into activeFiles if any starred shared file isn't in activeFiles
+            const fileMap = new Map<string, FileItemDto>();
+            for (const f of activeFiles) fileMap.set(f.id.toString(), f);
+            for (const f of sharedFiles) {
+                if (!fileMap.has(f.id.toString())) fileMap.set(f.id.toString(), f);
+            }
+
+            setStarredIds(dbStarred);
+            try {
+                localStorage.setItem(starredStorageKey, JSON.stringify(dbStarred));
+            } catch {}
+            setFiles(Array.from(fileMap.values()));
+            setSharedFileIds(sharedFiles.map((f) => f.id.toString()));
+            setOpenedFilesMap(openedMap);
         } catch (err) {
             console.error('Failed to load starred files:', err);
             toast.error('Không thể tải danh sách tệp có gắn dấu sao');
@@ -296,26 +317,58 @@ export default function StarredPage() {
         loadData();
     }, []);
 
-    // Toggle star action
+    // Toggle star action with rollback on failure
     const handleToggleStar = async (fileId: string | number, e?: React.MouseEvent) => {
         if (e) e.stopPropagation();
         const idStr = fileId.toString();
+        const prevStarred = starredIds;
+        const nextStarred = prevStarred.filter((x) => x !== idStr);
 
-        setStarredIds((prev) => {
-            const next = prev.filter((x) => x !== idStr);
-            try {
-                localStorage.setItem('starred_file_ids', JSON.stringify(next));
-            } catch {}
-            return next;
-        });
-
-        toast.success('Đã bỏ đánh dấu sao');
+        setStarredIds(nextStarred);
+        try {
+            localStorage.setItem(starredStorageKey, JSON.stringify(nextStarred));
+        } catch {}
 
         try {
             await fileManagementService.toggleStar(fileId);
-        } catch (err) {
-            console.warn('Backend toggleStar failed:', err);
+            toast.success('Đã bỏ đánh dấu sao');
+        } catch (err: any) {
+            setStarredIds(prevStarred);
+            try {
+                localStorage.setItem(starredStorageKey, JSON.stringify(prevStarred));
+            } catch {}
+            toast.error(err?.message || 'Không thể bỏ đánh dấu sao');
         }
+    };
+
+    // Helper to check if file belongs to current user
+    const isFileOwnedByMe = (file?: FileItemDto | null) => {
+        if (!file) return false;
+        const fileEmail = (file.uploadedByEmail || '').trim().toLowerCase();
+        const curEmail = (currentUser.email || '').trim().toLowerCase();
+        if (curEmail && fileEmail) {
+            return curEmail === fileEmail;
+        }
+        const rawOwner = ((file as any).uploadedByName || (file as any).ownerName || '').trim().toLowerCase();
+        const curName = (currentUser.name || '').trim().toLowerCase();
+        return Boolean(curName && rawOwner && rawOwner === curName);
+    };
+
+    const parseFileTimestamp = (dateStr?: string | null) => {
+        if (!dateStr) return 0;
+        const ddmmyyyyMatch = dateStr.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
+        if (ddmmyyyyMatch) {
+            const d = new Date(
+                parseInt(ddmmyyyyMatch[3], 10),
+                parseInt(ddmmyyyyMatch[2], 10) - 1,
+                parseInt(ddmmyyyyMatch[1], 10),
+                ddmmyyyyMatch[4] ? parseInt(ddmmyyyyMatch[4], 10) : 0,
+                ddmmyyyyMatch[5] ? parseInt(ddmmyyyyMatch[5], 10) : 0
+            );
+            return isNaN(d.getTime()) ? 0 : d.getTime();
+        }
+        const t = new Date(dateStr).getTime();
+        return isNaN(t) ? 0 : t;
     };
 
     // Close dropdowns on outside click
@@ -333,23 +386,13 @@ export default function StarredPage() {
         return () => window.removeEventListener('click', handleClickOutside);
     }, []);
 
-    // Helper to check if owner is me
-    const isMe = (ownerName?: string | null) => {
-        if (!ownerName) return true;
-        const raw = ownerName.trim().toLowerCase();
-        if (raw === 'tôi' || raw === 'me' || raw === 'bạn') return true;
-        const curEmail = (currentUser.email || '').trim().toLowerCase();
-        const curName = (currentUser.name || '').trim().toLowerCase();
-        if (curEmail && (raw === curEmail || raw.includes(curEmail) || curEmail.startsWith(raw))) return true;
-        if (curName && (raw === curName || raw.includes(curName))) return true;
-        if (raw.includes('lê xuân công') || raw.includes('admin')) return true;
-        return false;
-    };
-
     // Filter & Sort Starred Files
     const starredFiles = useMemo(() => {
+        const starredSet = new Set(starredIds);
+        const sharedSet = new Set(sharedFileIds);
+
         // 1. Only files with starred status
-        let result = files.filter((f) => starredIds.includes(f.id.toString()));
+        let result = files.filter((f) => starredSet.has(f.id.toString()));
 
         // 2. Filter by Type
         if (filterType !== 'all') {
@@ -370,40 +413,60 @@ export default function StarredPage() {
         // 3. Filter by People
         if (filterPeople !== 'all') {
             result = result.filter((f) => {
-                const owner = (f as any).uploadedByName || (f as any).ownerName || 'tôi';
-                const me = isMe(owner);
+                const me = isFileOwnedByMe(f);
                 if (filterPeople === 'me') return me;
                 if (filterPeople === 'others') return !me;
                 return true;
             });
         }
 
-        // 4. Filter by Source
+        // 4. Filter by Modified Date
+        if (filterModified !== 'all') {
+            const now = new Date();
+            const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+            const sevenDaysAgo = now.getTime() - 7 * 86400000;
+            const thirtyDaysAgo = now.getTime() - 30 * 86400000;
+            const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+
+            result = result.filter((f) => {
+                const ts = parseFileTimestamp(f.updatedAt);
+                if (!ts) return false;
+                if (filterModified === 'today') return ts >= startOfToday;
+                if (filterModified === '7days') return ts >= sevenDaysAgo;
+                if (filterModified === '30days') return ts >= thirtyDaysAgo;
+                if (filterModified === 'thisyear') return ts >= startOfYear;
+                return true;
+            });
+        }
+
+        // 5. Filter by Source
         if (filterSource !== 'all') {
             result = result.filter((f) => {
-                const isShared = (f as any).isSharedWithMe || false;
+                const isShared = sharedSet.has(f.id.toString());
                 if (filterSource === 'drive') return !isShared;
                 if (filterSource === 'shared') return isShared;
                 return true;
             });
         }
 
-        // 5. Sort
+        // 6. Sort
         result.sort((a, b) => {
             let comp = 0;
             if (sortBy === 'name') {
                 comp = a.name.localeCompare(b.name, 'vi', { numeric: true });
-            } else if (sortBy === 'modified' || sortBy === 'myModified' || sortBy === 'opened') {
-                const timeA = new Date(a.updatedAt || 0).getTime();
-                const timeB = new Date(b.updatedAt || 0).getTime();
-                comp = timeA - timeB;
+            } else if (sortBy === 'opened') {
+                const openA = openedFilesMap[a.id.toString()] || 0;
+                const openB = openedFilesMap[b.id.toString()] || 0;
+                comp = openA - openB;
+            } else {
+                comp = parseFileTimestamp(a.updatedAt) - parseFileTimestamp(b.updatedAt);
             }
 
             return sortDirection === 'asc' ? comp : -comp;
         });
 
         return result;
-    }, [files, starredIds, filterType, filterPeople, filterSource, sortBy, sortDirection]);
+    }, [files, starredIds, sharedFileIds, openedFilesMap, currentUser, filterType, filterPeople, filterModified, filterSource, sortBy, sortDirection]);
 
     const handleFileClick = (fileId: number | string, e: React.MouseEvent) => {
         const idStr = fileId.toString();
@@ -417,7 +480,32 @@ export default function StarredPage() {
     };
 
     const handleFileDoubleClick = (file: FileItemDto) => {
-        router.push('/files');
+        router.push(`/files?fileId=${file.id}&fileName=${encodeURIComponent(file.name)}`);
+    };
+
+    const handleDownloadFile = async (file: FileItemDto) => {
+        const toastId = `dl-star-${file.id}`;
+        toast.loading(`Đang tạo liên kết tải xuống "${file.name}"...`, { id: toastId });
+        try {
+            const tokenRes = await fileManagementService.createDownloadToken(file.id);
+            const targetUrl = tokenRes.directUrl || normalizeUrl(tokenRes.downloadUrl);
+            const a = document.createElement('a');
+            a.href = targetUrl;
+            a.download = tokenRes.fileName || file.name;
+            a.target = '_blank';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            toast.success(`Đang tải xuống "${tokenRes.fileName || file.name}"`, { id: toastId });
+        } catch (err: any) {
+            toast.error(err?.message || 'Không thể tải xuống tài liệu', { id: toastId });
+        }
+    };
+
+    const handleCopyLink = (file: FileItemDto) => {
+        const link = `${window.location.origin}/files?fileId=${file.id}`;
+        navigator.clipboard.writeText(link);
+        toast.success('Đã sao chép đường liên kết vào khay nhớ tạm');
     };
 
     const handleContextMenu = (file: FileItemDto, e: React.MouseEvent) => {
@@ -495,13 +583,13 @@ export default function StarredPage() {
                 </div>
 
                 {/* 2. Filter Pills row matching Google Drive (Loại, Người, Lần sửa đổi gần đây nhất, Nguồn) */}
-                <div className="flex items-center gap-2 mt-2 select-none overflow-x-auto pb-1 scrollbar-none">
+                <div className="flex items-center gap-2 mt-2 select-none flex-wrap">
                     {/* Filter: Loại */}
                     <div className="relative filter-pill-container">
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'type' ? null : 'type')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                                 filterType !== 'all'
                                     ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
                                     : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
@@ -522,12 +610,14 @@ export default function StarredPage() {
                                     ? 'Hình ảnh'
                                     : filterType === 'videos'
                                     ? 'Video'
+                                    : filterType === 'archives'
+                                    ? 'Tệp nén'
                                     : 'Tất cả'}
                             </span>
                             <ChevronDown className="w-3 h-3 text-gray-500" />
                         </button>
                         {openFilterDropdown === 'type' && (
-                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-30 text-xs">
+                            <div className="absolute left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Tất cả loại' },
                                     { key: 'docs', label: 'Tài liệu văn bản (Docs)' },
@@ -545,12 +635,12 @@ export default function StarredPage() {
                                             setFilterType(opt.key);
                                             setOpenFilterDropdown(null);
                                         }}
-                                        className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
-                                            filterType === opt.key ? 'text-[#0b57d0] font-semibold bg-blue-50/50' : 'text-gray-700 dark:text-slate-200'
+                                        className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
+                                            filterType === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
-                                        {filterType === opt.key && <Check className="w-3.5 h-3.5" />}
+                                        {filterType === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                     </button>
                                 ))}
                             </div>
@@ -562,7 +652,7 @@ export default function StarredPage() {
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'people' ? null : 'people')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                                 filterPeople !== 'all'
                                     ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
                                     : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
@@ -572,7 +662,7 @@ export default function StarredPage() {
                             <ChevronDown className="w-3 h-3 text-gray-500" />
                         </button>
                         {openFilterDropdown === 'people' && (
-                            <div className="absolute left-0 mt-1 w-44 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-30 text-xs">
+                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Bất kỳ ai' },
                                     { key: 'me', label: 'Do tôi sở hữu' },
@@ -585,12 +675,12 @@ export default function StarredPage() {
                                             setFilterPeople(opt.key);
                                             setOpenFilterDropdown(null);
                                         }}
-                                        className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
-                                            filterPeople === opt.key ? 'text-[#0b57d0] font-semibold bg-blue-50/50' : 'text-gray-700 dark:text-slate-200'
+                                        className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
+                                            filterPeople === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
-                                        {filterPeople === opt.key && <Check className="w-3.5 h-3.5" />}
+                                        {filterPeople === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                     </button>
                                 ))}
                             </div>
@@ -602,7 +692,7 @@ export default function StarredPage() {
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'modified' ? null : 'modified')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                                 filterModified !== 'all'
                                     ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
                                     : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
@@ -612,13 +702,13 @@ export default function StarredPage() {
                             <ChevronDown className="w-3 h-3 text-gray-500" />
                         </button>
                         {openFilterDropdown === 'modified' && (
-                            <div className="absolute left-0 mt-1 w-44 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-30 text-xs">
+                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Mọi lúc' },
                                     { key: 'today', label: 'Hôm nay' },
                                     { key: '7days', label: '7 ngày qua' },
                                     { key: '30days', label: '30 ngày qua' },
-                                    { key: 'thisyear', label: 'Năm nay (2026)' },
+                                    { key: 'thisyear', label: `Năm nay (${new Date().getFullYear()})` },
                                 ].map((opt) => (
                                     <button
                                         key={opt.key}
@@ -627,12 +717,12 @@ export default function StarredPage() {
                                             setFilterModified(opt.key);
                                             setOpenFilterDropdown(null);
                                         }}
-                                        className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
-                                            filterModified === opt.key ? 'text-[#0b57d0] font-semibold bg-blue-50/50' : 'text-gray-700 dark:text-slate-200'
+                                        className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
+                                            filterModified === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
-                                        {filterModified === opt.key && <Check className="w-3.5 h-3.5" />}
+                                        {filterModified === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                     </button>
                                 ))}
                             </div>
@@ -644,7 +734,7 @@ export default function StarredPage() {
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'source' ? null : 'source')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                                 filterSource !== 'all'
                                     ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
                                     : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
@@ -654,7 +744,7 @@ export default function StarredPage() {
                             <ChevronDown className="w-3 h-3 text-gray-500" />
                         </button>
                         {openFilterDropdown === 'source' && (
-                            <div className="absolute left-0 mt-1 w-44 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg py-1 z-30 text-xs">
+                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Tất cả nguồn' },
                                     { key: 'drive', label: 'Drive của tôi' },
@@ -667,12 +757,12 @@ export default function StarredPage() {
                                             setFilterSource(opt.key);
                                             setOpenFilterDropdown(null);
                                         }}
-                                        className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
-                                            filterSource === opt.key ? 'text-[#0b57d0] font-semibold bg-blue-50/50' : 'text-gray-700 dark:text-slate-200'
+                                        className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
+                                            filterSource === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
-                                        {filterSource === opt.key && <Check className="w-3.5 h-3.5" />}
+                                        {filterSource === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                     </button>
                                 ))}
                             </div>
@@ -701,15 +791,10 @@ export default function StarredPage() {
                         </div>
                     ) : starredFiles.length === 0 ? (
                         /* Google Drive Basic Empty State */
-                        <div className="py-20 flex flex-col items-center justify-center text-center select-none">
-                            <div className="w-20 h-20 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#747775] dark:text-slate-400 mb-3">
-                                <Star className="w-9 h-9 stroke-[1.5]" />
-                            </div>
-                            <h3 className="text-base font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        <div className="py-24 flex flex-col items-center justify-center text-center select-none">
+                            <Star className="w-7 h-7 text-[#747775] dark:text-slate-400 stroke-[1.5] mb-2.5" />
+                            <p className="text-[13px] font-normal text-[#444746] dark:text-slate-400">
                                 Không có tệp nào có gắn dấu sao
-                            </h3>
-                            <p className="text-[12.5px] text-[#747775] dark:text-slate-400 max-w-sm mt-1">
-                                Thêm dấu sao vào những mục bạn muốn tìm lại dễ dàng sau này.
                             </p>
                         </div>
                     ) : viewMode === 'list' ? (
@@ -758,16 +843,16 @@ export default function StarredPage() {
                                                         e.stopPropagation();
                                                         setShowSortMenu(!showSortMenu);
                                                     }}
-                                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-normal text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                                                 >
                                                     <SlidersHorizontal className="w-3 h-3" />
                                                     <span>Sắp xếp</span>
                                                 </button>
 
-                                                {/* Popover Dropdown matching Google Drive screenshot */}
+                                                {/* Popover Dropdown matching FolderActionMenu style */}
                                                 {showSortMenu && (
-                                                    <div className="absolute right-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl py-1 z-30 text-xs text-left">
-                                                        <div className="px-3 py-1.5 text-[10px] font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-wider">
+                                                    <div className="absolute right-0 mt-1 w-56 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200 text-left">
+                                                        <div className="px-3.5 py-1.5 text-[10.5px] font-normal text-gray-400 dark:text-slate-500 uppercase tracking-wider">
                                                             Sắp xếp theo
                                                         </div>
                                                         {[
@@ -783,19 +868,19 @@ export default function StarredPage() {
                                                                     setSortBy(item.key as any);
                                                                     setShowSortMenu(false);
                                                                 }}
-                                                                className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
+                                                                className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
                                                                     sortBy === item.key
-                                                                        ? 'text-[#0b57d0] font-semibold bg-blue-50/50 dark:bg-blue-950/40'
+                                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                         : 'text-gray-700 dark:text-slate-200'
                                                                 }`}
                                                             >
                                                                 <span>{item.label}</span>
-                                                                {sortBy === item.key && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                                                                {sortBy === item.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                             </button>
                                                         ))}
 
                                                         <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
-                                                        <div className="px-3 py-1.5 text-[10px] font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-wider">
+                                                        <div className="px-3.5 py-1.5 text-[10.5px] font-normal text-gray-400 dark:text-slate-500 uppercase tracking-wider">
                                                             Chiều sắp xếp
                                                         </div>
                                                         <button
@@ -804,14 +889,14 @@ export default function StarredPage() {
                                                                 setSortDirection('asc');
                                                                 setShowSortMenu(false);
                                                             }}
-                                                            className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
+                                                            className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
                                                                 sortDirection === 'asc'
-                                                                    ? 'text-[#0b57d0] font-semibold bg-blue-50/50 dark:bg-blue-950/40'
+                                                                    ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                     : 'text-gray-700 dark:text-slate-200'
                                                             }`}
                                                         >
                                                             <span>A đến Z</span>
-                                                            {sortDirection === 'asc' && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                                                            {sortDirection === 'asc' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                         </button>
                                                         <button
                                                             type="button"
@@ -819,18 +904,18 @@ export default function StarredPage() {
                                                                 setSortDirection('desc');
                                                                 setShowSortMenu(false);
                                                             }}
-                                                            className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
+                                                            className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
                                                                 sortDirection === 'desc'
-                                                                    ? 'text-[#0b57d0] font-semibold bg-blue-50/50 dark:bg-blue-950/40'
+                                                                    ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                     : 'text-gray-700 dark:text-slate-200'
                                                             }`}
                                                         >
                                                             <span>Z đến A</span>
-                                                            {sortDirection === 'desc' && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                                                            {sortDirection === 'desc' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                         </button>
 
                                                         <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
-                                                        <div className="px-3 py-1.5 text-[10px] font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-wider">
+                                                        <div className="px-3.5 py-1.5 text-[10.5px] font-normal text-gray-400 dark:text-slate-500 uppercase tracking-wider">
                                                             Thư mục
                                                         </div>
                                                         <button
@@ -839,14 +924,14 @@ export default function StarredPage() {
                                                                 setFolderPosition('top');
                                                                 setShowSortMenu(false);
                                                             }}
-                                                            className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
+                                                            className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
                                                                 folderPosition === 'top'
-                                                                    ? 'text-[#0b57d0] font-semibold bg-blue-50/50 dark:bg-blue-950/40'
+                                                                    ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                     : 'text-gray-700 dark:text-slate-200'
                                                             }`}
                                                         >
                                                             <span>Trên cùng</span>
-                                                            {folderPosition === 'top' && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                                                            {folderPosition === 'top' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                         </button>
                                                         <button
                                                             type="button"
@@ -854,14 +939,14 @@ export default function StarredPage() {
                                                                 setFolderPosition('mixed');
                                                                 setShowSortMenu(false);
                                                             }}
-                                                            className={`w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between ${
+                                                            className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
                                                                 folderPosition === 'mixed'
-                                                                    ? 'text-[#0b57d0] font-semibold bg-blue-50/50 dark:bg-blue-950/40'
+                                                                    ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                     : 'text-gray-700 dark:text-slate-200'
                                                             }`}
                                                         >
                                                             <span>Kết hợp với tệp</span>
-                                                            {folderPosition === 'mixed' && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                                                            {folderPosition === 'mixed' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                         </button>
                                                     </div>
                                                 )}
@@ -875,11 +960,9 @@ export default function StarredPage() {
                                         const config = getFileTypeConfig(ext);
                                         const Icon = config.icon;
                                         const isSelected = selectedFileIds.includes(file.id.toString());
-                                        const rawOwner = (file as any).uploadedByName || (file as any).ownerName || 'tôi';
-                                        const ownerIsMe = isMe(rawOwner);
-                                        const ownerDisplay = ownerIsMe ? 'tôi' : (rawOwner.includes('@') ? rawOwner.split('@')[0] : rawOwner);
-                                        const avatarClass = ownerIsMe ? 'bg-[#0b57d0] text-white' : getAvatarColor(ownerDisplay);
-                                        const initial = ownerIsMe ? (currentUser.name ? currentUser.name.trim()[0].toUpperCase() : 't') : (ownerDisplay[0] || 'U').toUpperCase();
+                                        const rawOwner = (file as any).uploadedByName || (file as any).ownerName || '';
+                                        const ownerIsMe = isFileOwnedByMe(file);
+                                        const ownerDisplay = ownerIsMe ? 'tôi' : (rawOwner.includes('@') ? rawOwner.split('@')[0] : (rawOwner || 'Thành viên'));
                                         const location = file.folderName || 'Drive của tôi';
 
                                         return (
@@ -972,13 +1055,7 @@ export default function StarredPage() {
                                                             type="button"
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
-                                                                const a = document.createElement('a');
-                                                                a.href = `http://localhost:8080/api/v1/files/${file.id}/download`;
-                                                                a.download = file.name;
-                                                                a.target = '_blank';
-                                                                document.body.appendChild(a);
-                                                                a.click();
-                                                                document.body.removeChild(a);
+                                                                handleDownloadFile(file);
                                                             }}
                                                             className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 transition cursor-pointer"
                                                             title="Tải xuống"
@@ -1008,11 +1085,9 @@ export default function StarredPage() {
                                 const ext = (file.fileType || file.name.split('.').pop() || '').toLowerCase();
                                 const config = getFileTypeConfig(ext);
                                 const Icon = config.icon;
-                                const rawOwner = (file as any).uploadedByName || (file as any).ownerName || 'tôi';
-                                const ownerIsMe = isMe(rawOwner);
-                                const ownerDisplay = ownerIsMe ? 'tôi' : (rawOwner.includes('@') ? rawOwner.split('@')[0] : rawOwner);
-                                const avatarClass = ownerIsMe ? 'bg-[#0b57d0] text-white' : getAvatarColor(ownerDisplay);
-                                const initial = ownerIsMe ? (currentUser.name ? currentUser.name.trim()[0].toUpperCase() : 't') : (ownerDisplay[0] || 'U').toUpperCase();
+                                const rawOwner = (file as any).uploadedByName || (file as any).ownerName || '';
+                                const ownerIsMe = isFileOwnedByMe(file);
+                                const ownerDisplay = ownerIsMe ? 'tôi' : (rawOwner.includes('@') ? rawOwner.split('@')[0] : (rawOwner || 'Thành viên'));
                                 const isSelected = selectedFileIds.includes(file.id.toString());
 
                                 return (
@@ -1161,7 +1236,7 @@ export default function StarredPage() {
                     <button
                         type="button"
                         onClick={() => {
-                            router.push('/files');
+                            handleFileDoubleClick(contextMenu.file);
                             setContextMenu(null);
                         }}
                         className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200"
@@ -1194,19 +1269,41 @@ export default function StarredPage() {
                     <button
                         type="button"
                         onClick={() => {
-                            const a = document.createElement('a');
-                            a.href = `http://localhost:8080/api/v1/files/${contextMenu.file.id}/download`;
-                            a.download = contextMenu.file.name;
-                            a.target = '_blank';
-                            document.body.appendChild(a);
-                            a.click();
-                            document.body.removeChild(a);
+                            const f = contextMenu.file;
                             setContextMenu(null);
+                            handleDownloadFile(f);
                         }}
                         className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200"
                     >
                         <Download className="w-4 h-4 text-gray-500" />
                         <span>Tải xuống</span>
+                    </button>
+
+                    {(isAdmin || isFileOwnedByMe(contextMenu.file)) && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const f = contextMenu.file;
+                                setContextMenu(null);
+                                setShareTarget({ isOpen: true, fileId: f.id, fileName: f.name });
+                            }}
+                            className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200"
+                        >
+                            <Share2 className="w-4 h-4 text-gray-500" />
+                            <span>Chia sẻ</span>
+                        </button>
+                    )}
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            handleCopyLink(contextMenu.file);
+                            setContextMenu(null);
+                        }}
+                        className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200"
+                    >
+                        <Link2 className="w-4 h-4 text-gray-500" />
+                        <span>Sao chép đường liên kết</span>
                     </button>
 
                     <button
@@ -1221,26 +1318,49 @@ export default function StarredPage() {
                         <span>Bỏ gắn dấu sao</span>
                     </button>
 
-                    <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
-
-                    <button
-                        type="button"
-                        onClick={async () => {
-                            try {
-                                await fileManagementService.softDelete(contextMenu.file.id);
-                                toast.success('Đã chuyển tệp vào thùng rác');
-                                setFiles((prev) => prev.filter((f) => f.id !== contextMenu.file.id));
-                            } catch {
-                                toast.error('Không thể xóa tệp');
-                            }
-                            setContextMenu(null);
-                        }}
-                        className="w-full text-left px-3.5 py-1.5 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 transition flex items-center gap-2.5"
-                    >
-                        <Trash2 className="w-4 h-4" />
-                        <span>Chuyển vào thùng rác</span>
-                    </button>
+                    {(isAdmin || isFileOwnedByMe(contextMenu.file)) && (
+                        <>
+                            <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
+                            <button
+                                type="button"
+                                onClick={async () => {
+                                    const targetFile = contextMenu.file;
+                                    const targetIdStr = targetFile.id.toString();
+                                    setContextMenu(null);
+                                    try {
+                                        await fileManagementService.softDelete(targetFile.id);
+                                        toast.success('Đã chuyển tệp vào thùng rác');
+                                        setFiles((prev) => prev.filter((f) => f.id.toString() !== targetIdStr));
+                                        setSelectedFileIds((prev) => prev.filter((id) => id !== targetIdStr));
+                                        setStarredIds((prev) => {
+                                            const next = prev.filter((id) => id !== targetIdStr);
+                                            try {
+                                                localStorage.setItem(starredStorageKey, JSON.stringify(next));
+                                            } catch {}
+                                            return next;
+                                        });
+                                    } catch (err: any) {
+                                        toast.error(err?.message || 'Không thể xóa tệp');
+                                    }
+                                }}
+                                className="w-full text-left px-3.5 py-1.5 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 transition flex items-center gap-2.5"
+                            >
+                                <Trash2 className="w-4 h-4" />
+                                <span>Chuyển vào thùng rác</span>
+                            </button>
+                        </>
+                    )}
                 </div>
+            )}
+
+            {shareTarget.isOpen && (
+                <ShareModal
+                    isOpen={shareTarget.isOpen}
+                    onClose={() => setShareTarget({ isOpen: false })}
+                    fileId={shareTarget.fileId}
+                    fileName={shareTarget.fileName}
+                    onSuccess={() => loadData()}
+                />
             )}
         </div>
     );

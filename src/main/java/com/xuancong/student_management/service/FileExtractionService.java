@@ -10,6 +10,7 @@ import com.xuancong.student_management.entity.FileExtraction;
 import com.xuancong.student_management.entity.FileItem;
 import com.xuancong.student_management.entity.User;
 import com.xuancong.student_management.entity.enums.ActivityType;
+import com.xuancong.student_management.entity.enums.PermissionLevel;
 import com.xuancong.student_management.repository.FileExtractionRepository;
 import com.xuancong.student_management.repository.FileItemRepository;
 import com.xuancong.student_management.repository.UserRepository;
@@ -38,11 +39,26 @@ public class FileExtractionService {
     private final UserRepository userRepository;
     private final AIServiceClient aiServiceClient;
     private final ActivityLogManagementService activityLogManagementService;
+    private final FileManagementService fileManagementService;
     private final ObjectMapper objectMapper;
 
     private static final DateTimeFormatter FMT = DateTimeFormatter.ISO_INSTANT;
 
+    private FileItem requireAccessibleFile(Long fileId, PermissionLevel requiredLevel) {
+        FileItem file = fileItemRepository.findById(fileId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tệp"));
+        if (file.getDeletedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tệp đã nằm trong thùng rác");
+        }
+        User currentUser = getAuthenticatedUser();
+        if (currentUser == null || !fileManagementService.hasFileAccess(file, currentUser, requiredLevel)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thao tác trên tệp này");
+        }
+        return file;
+    }
+
     public FileExtractionResponse getExtraction(Long fileId) {
+        requireAccessibleFile(fileId, PermissionLevel.VIEWER);
         return fileExtractionRepository.findTopByFile_IdOrderByUpdatedAtDesc(fileId)
                 .map(this::toResponse)
                 .orElse(null);
@@ -50,8 +66,7 @@ public class FileExtractionService {
 
     @Transactional
     public FileExtractionResponse extract(Long fileId, boolean force) {
-        FileItem file = fileItemRepository.findById(fileId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tệp"));
+        FileItem file = requireAccessibleFile(fileId, PermissionLevel.EDITOR);
 
         if (!force) {
             var existing = fileExtractionRepository.findTopByFile_IdOrderByUpdatedAtDesc(fileId);
@@ -124,8 +139,7 @@ public class FileExtractionService {
 
     @Transactional
     public FileExtractionResponse update(Long fileId, FileExtractionUpdateRequest req) {
-        FileItem file = fileItemRepository.findById(fileId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tệp"));
+        requireAccessibleFile(fileId, PermissionLevel.EDITOR);
 
         FileExtraction extraction = fileExtractionRepository.findTopByFile_IdOrderByUpdatedAtDesc(fileId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Chưa có dữ liệu trích xuất cho tệp"));

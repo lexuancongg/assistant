@@ -8,4 +8,6 @@ import java.util.UUID;
 
 public interface DepartmentRepository extends JpaRepository<Department, Long> {
     List<Department> findByCompanyId(Long companyId);
+    boolean existsByCompanyIdAndNameIgnoreCase(Long companyId, String name);
+    boolean existsByCompanyIdAndNameIgnoreCaseAndIdNot(Long companyId, String name, Long id);
 }

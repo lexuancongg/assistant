@@ -31,11 +31,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 @Service
 @RequiredArgsConstructor
@@ -49,6 +53,7 @@ public class FolderService {
     private final UserRepository userRepository;
     private final FilePermissionRepository filePermissionRepository;
     private final AccessRequestRepository accessRequestRepository;
+    private final S3FileService s3FileService;
 
     @Lazy
     @Autowired
@@ -77,7 +82,7 @@ public class FolderService {
                             "Bạn không có quyền tạo thư mục con bên trong thư mục \"" + parent.getName() + "\"!");
                 }
             } catch (NumberFormatException e) {
-                // parentId không hợp lệ — tạo root folder
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "parentId không hợp lệ");
             }
         }
 
@@ -95,6 +100,7 @@ public class FolderService {
         folder.setName(folderName);
         folder.setCompany(company);
         folder.setCreatedBy(createdBy);
+        folder.setOwner(createdBy);
         folder.setParent(parent);
 
             return folderRepository.save(folder);
@@ -110,14 +116,12 @@ public class FolderService {
         Folder folder = folderRepository.findById(folderId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Thư mục không tồn tại"));
 
-        // Kiểm tra quyền: Admin, hoặc Manager, hoặc người tạo thư mục, hoặc có quyền truy cập
-        if (currentUser != null && currentUser.getRole() != UserRole.ADMIN && currentUser.getRole() != UserRole.MANAGER) {
-            if (folder.getCreatedBy() != null && !folder.getCreatedBy().getId().equals(currentUser.getId())) {
-                boolean hasPerm = hasDirectPermission(currentUser, folderId);
-                if (!hasPerm) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền đổi tên thư mục này");
-                }
-            }
+        // Kiểm tra quyền: Admin, chủ sở hữu/người tạo, trưởng bộ phận quản lý, hoặc có quyền EDITOR trực tiếp/kế thừa
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        if (!canModifyFolder(currentUser, folder)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền đổi tên thư mục này");
         }
 
         // Kiểm tra xem có thư mục khác cùng tên trong cùng thư mục cha chưa
@@ -134,36 +138,134 @@ public class FolderService {
         return folderRepository.save(folder);
     }
 
+    /** Nén toàn bộ tệp hợp lệ trong thư mục (và thư mục con) thành file ZIP */
+    @Transactional(readOnly = true)
+    public byte[] downloadFolderAsZip(Long folderId, User currentUser) {
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        Folder rootFolder = folderRepository.findById(folderId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Thư mục không tồn tại"));
+
+        boolean isAdmin = currentUser.getRole() == UserRole.ADMIN;
+        Set<Long> visibleFolderIds = null;
+        if (!isAdmin) {
+            List<Folder> allFolders = folderRepository.findAll();
+            visibleFolderIds = getVisibleFolderIds(currentUser, allFolders);
+            if (!visibleFolderIds.contains(rootFolder.getId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tải xuống thư mục này");
+            }
+        }
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        Set<String> usedEntries = new HashSet<>();
+
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            int fileCount = addFolderToZip(rootFolder, "", currentUser, isAdmin, visibleFolderIds, zos, usedEntries);
+            if (fileCount == 0) {
+                zos.putNextEntry(new ZipEntry(sanitizeZipSegment(rootFolder.getName(), "folder") + "/"));
+                zos.closeEntry();
+            }
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Không thể nén thư mục: " + e.getMessage());
+        }
+
+        return baos.toByteArray();
+    }
+
+    private String sanitizeZipSegment(String rawName, String fallback) {
+        if (rawName == null || rawName.isBlank()) {
+            return fallback;
+        }
+        String sanitized = rawName.replace("\\", "_").replace("/", "_").replace("..", "_").trim();
+        return sanitized.isEmpty() ? fallback : sanitized;
+    }
+
+    private int addFolderToZip(
+            Folder folder,
+            String prefix,
+            User currentUser,
+            boolean isAdmin,
+            Set<Long> visibleFolderIds,
+            ZipOutputStream zos,
+            Set<String> usedEntries
+    ) throws IOException {
+        int count = 0;
+        List<FileItem> files = fileItemRepository.findByFolderId(folder.getId());
+        for (FileItem file : files) {
+            if (file.getDeletedAt() != null || file.getStoragePath() == null || file.getStoragePath().isBlank()) {
+                continue;
+            }
+            if (!fileManagementService.hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+                continue;
+            }
+            try {
+                byte[] bytes = s3FileService.downloadFile(file.getStoragePath());
+                String fileName = sanitizeZipSegment(file.getName(), "file_" + file.getId());
+                String entryPath = deduplicateZipEntry(prefix + fileName, usedEntries);
+                zos.putNextEntry(new ZipEntry(entryPath));
+                zos.write(bytes);
+                zos.closeEntry();
+                count++;
+            } catch (Exception ignored) {
+                // Skip unreadable S3 object instead of failing the entire archive
+            }
+        }
+
+        if (folder.getChildren() != null) {
+            for (Folder child : folder.getChildren()) {
+                if (isAdmin || (visibleFolderIds != null && visibleFolderIds.contains(child.getId()))) {
+                    String childPrefix = prefix + sanitizeZipSegment(child.getName(), "folder_" + child.getId()) + "/";
+                    count += addFolderToZip(child, childPrefix, currentUser, isAdmin, visibleFolderIds, zos, usedEntries);
+                }
+            }
+        }
+        return count;
+    }
+
+    private String deduplicateZipEntry(String entryPath, Set<String> usedEntries) {
+        if (usedEntries.add(entryPath)) {
+            return entryPath;
+        }
+        int dotIdx = entryPath.lastIndexOf('.');
+        int slashIdx = entryPath.lastIndexOf('/');
+        String base = (dotIdx > slashIdx) ? entryPath.substring(0, dotIdx) : entryPath;
+        String ext = (dotIdx > slashIdx) ? entryPath.substring(dotIdx) : "";
+        int i = 1;
+        while (true) {
+            String candidate = base + " (" + i + ")" + ext;
+            if (usedEntries.add(candidate)) {
+                return candidate;
+            }
+            i++;
+        }
+    }
+
     /** Xóa folder và chuyển tất cả các file bên trong vào thùng rác */
     @Transactional
     public void delete(Long folderId, User currentUser) {
         Folder folder = folderRepository.findById(folderId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Thư mục không tồn tại"));
 
-        // Kiểm tra quyền: Admin, Manager, hoặc người tạo thư mục, hoặc có quyền EDITOR
-        if (currentUser != null && currentUser.getRole() != UserRole.ADMIN && currentUser.getRole() != UserRole.MANAGER) {
-            if (folder.getCreatedBy() != null && !folder.getCreatedBy().getId().equals(currentUser.getId())) {
-                boolean canEdit = canUploadToFolder(currentUser, folder);
-                if (!canEdit) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa thư mục này");
-                }
-            }
+        // Kiểm tra quyền: Admin, chủ sở hữu/người tạo, trưởng bộ phận quản lý, hoặc có quyền EDITOR trực tiếp/kế thừa
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        if (!canModifyFolder(currentUser, folder)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa thư mục này");
         }
 
-        deleteFolderRecursive(folder);
+        deleteFolderRecursive(folder.getId());
     }
 
-    private void deleteFolderRecursive(Folder folder) {
-        if (folder.getChildren() != null) {
-            List<Folder> childrenCopy = new ArrayList<>(folder.getChildren());
-            for (Folder child : childrenCopy) {
-                deleteFolderRecursive(child);
-            }
-            folder.getChildren().clear();
+    private void deleteFolderRecursive(Long folderId) {
+        List<Folder> children = folderRepository.findByParentId(folderId);
+        for (Folder child : children) {
+            deleteFolderRecursive(child.getId());
         }
 
         // Chuyển toàn bộ file trong thư mục này vào thùng rác và gỡ liên kết với folder
-        List<FileItem> files = fileItemRepository.findByFolderId(folder.getId());
+        List<FileItem> files = fileItemRepository.findByFolderId(folderId);
         for (FileItem file : files) {
             file.setFolder(null);
             if (file.getDeletedAt() == null) {
@@ -174,28 +276,34 @@ public class FolderService {
         fileItemRepository.flush();
 
         // Xóa phân quyền trực tiếp của folder
-        folderPermissionRepository.deleteByFolderIdDirect(folder.getId());
+        folderPermissionRepository.deleteByFolderIdDirect(folderId);
         folderPermissionRepository.flush();
 
         // Xóa chính folder
-        folderRepository.delete(folder);
+        folderRepository.deleteById(folderId);
         folderRepository.flush();
     }
 
     /** Lấy cây folder */
+    @Transactional(readOnly = true)
     public List<FolderResponse> getTree() {
         return getTree(null);
     }
 
+    @Transactional(readOnly = true)
     public List<FolderResponse> getTree(User currentUser) {
+        if (currentUser == null) {
+            return List.of();
+        }
         List<Folder> allFolders = folderRepository.findAll();
+        List<User> allUsers = userRepository.findAll();
 
-        if (currentUser == null || currentUser.getRole() == UserRole.ADMIN) {
+        if (currentUser.getRole() == UserRole.ADMIN) {
             List<Folder> roots = allFolders.stream()
                     .filter(f -> f.getParent() == null)
                     .toList();
             return roots.stream()
-                    .map(f -> buildTree(f, allFolders, currentUser))
+                    .map(f -> buildTree(f, allFolders, currentUser, allUsers))
                     .toList();
         }
 
@@ -210,13 +318,16 @@ public class FolderService {
                 .toList();
 
         return roots.stream()
-                .map(f -> buildTree(f, visibleFolders, currentUser))
+                .map(f -> buildTree(f, visibleFolders, currentUser, allUsers))
                 .toList();
     }
 
-        public java.util.Map<String, Object> getFolderPublicInfo(Long id) {
-        Folder folder = folderRepository.findById(id)
-                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Folder not found"));
+    @Transactional(readOnly = true)
+    public java.util.Map<String, Object> getFolderPublicInfo(Long id, User currentUser) {
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        Folder folder = getById(id, currentUser);
         java.util.Map<String, Object> info = new java.util.HashMap<>();
         info.put("id", folder.getId());
         info.put("name", folder.getName());
@@ -231,7 +342,10 @@ public class FolderService {
         Folder folder = folderRepository.findById(folderId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Folder not found"));
 
-        if (currentUser == null || currentUser.getRole() == UserRole.ADMIN) {
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        if (currentUser.getRole() == UserRole.ADMIN) {
             return folder;
         }
 
@@ -254,14 +368,14 @@ public class FolderService {
             }
         }
 
-        // 2. YÊU CẦU: Nếu cấu hình chỉ định cụ thể trong mục share thì người đó có quyền xem được cấu trúc thư mục tới file đó.
-        // Còn khi sao chép link về xin quyền thì KHÔNG được xem cấu trúc thư mục mà chỉ được nằm ở mục "Được chia sẻ với tôi".
+        // 2. Nếu người dùng có quyền xem/chỉnh sửa một tệp ở bộ phận/thư mục khác,
+        // hiển thị đầy đủ đường dẫn thư mục cha -> con tới tệp đó trong Drive của tôi.
         try {
             if (user != null && user.getRole() != UserRole.ADMIN) {
                 List<FileItem> activeFiles = fileItemRepository.findByDeletedAtIsNull();
                 for (FileItem file : activeFiles) {
                     if (file.getFolder() != null && !visibleIds.contains(file.getFolder().getId())) {
-                        if (isExplicitlySharedInShareModal(file, user)) {
+                        if (fileManagementService.hasFileAccess(file, user, PermissionLevel.VIEWER)) {
                             addFolderAndAncestors(file.getFolder(), visibleIds);
                         }
                     }
@@ -304,11 +418,17 @@ public class FolderService {
         return false;
     }
 
+    private boolean isFolderOwnerOrCreator(Folder folder, Long userId) {
+        if (folder == null || userId == null) return false;
+        User effective = folder.getOwner() != null ? folder.getOwner() : folder.getCreatedBy();
+        return effective != null && userId.equals(effective.getId());
+    }
+
     public boolean isFolderAccessible(User user, Folder folder) {
-        if (user == null) return true;
+        if (user == null || folder == null) return false;
         if (user.getRole() == UserRole.ADMIN) return true;
 
-        if (folder.getCreatedBy() != null && folder.getCreatedBy().getId().equals(user.getId())) {
+        if (isFolderOwnerOrCreator(folder, user.getId())) {
             return true;
         }
 
@@ -317,12 +437,102 @@ public class FolderService {
             return true;
         }
 
-        if (user.getDepartment() != null && folder.getName() != null
-                && folder.getName().trim().equalsIgnoreCase(user.getDepartment().getName().trim())) {
-            return true;
+        if ("COMPANY_WIDE".equalsIgnoreCase(folder.getAccessScope())) {
+            if (folder.getCompany() != null && user.getCompany() != null
+                    && folder.getCompany().getId().equals(user.getCompany().getId())) {
+                return true;
+            }
         }
 
         return hasAccessRecursive(user, folder);
+    }
+
+    @Transactional(readOnly = true)
+    public List<FolderResponse> getSharedWithMeFolders(User user) {
+        if (user == null) {
+            return List.of();
+        }
+        Long userId = user.getId();
+        Department userDept = user.getDepartment();
+        Long deptId = userDept != null ? userDept.getId() : null;
+        String deptName = userDept != null ? userDept.getName() : null;
+        Long companyId = user.getCompany() != null ? user.getCompany().getId() : null;
+        boolean isAdmin = user.getRole() == UserRole.ADMIN;
+
+        List<Folder> allFolders = folderRepository.findAll();
+        List<Folder> candidates = allFolders.stream()
+                .filter(folder -> {
+                    // 1. Chủ sở hữu hiện tại (owner, fallback createdBy nếu owner == null) thuộc Drive của tôi
+                    if (isFolderOwnerOrCreator(folder, userId)) {
+                        return false;
+                    }
+                    // 2. Bỏ qua thư mục thuộc phòng ban của chính user (vì đã nằm ở Drive của tôi)
+                    if (deptId != null && isInsideDepartmentFolder(folder, deptId, deptName)) {
+                        return false;
+                    }
+
+                    List<FolderPermission> perms = folderPermissionRepository.findByFolderId(folder.getId());
+                    boolean hasUserShare = perms.stream().anyMatch(p ->
+                            p.getLevel() != PermissionLevel.DENY
+                                    && p.getSubjectType() == PermissionSubjectType.USER
+                                    && userId.equals(p.getSubjectId())
+                    );
+                    if (isAdmin) {
+                        // Admin chỉ hiện các thư mục được chia sẻ đích danh cho cá nhân Admin
+                        return hasUserShare;
+                    }
+
+                    boolean hasDeptShare = deptId != null && perms.stream().anyMatch(p ->
+                            p.getLevel() != PermissionLevel.DENY
+                                    && p.getSubjectType() == PermissionSubjectType.DEPARTMENT
+                                    && deptId.equals(p.getSubjectId())
+                    );
+                    if (hasUserShare || hasDeptShare) {
+                        return true;
+                    }
+                    return "COMPANY_WIDE".equalsIgnoreCase(folder.getAccessScope())
+                            && companyId != null && folder.getCompany() != null
+                            && companyId.equals(folder.getCompany().getId());
+                })
+                .toList();
+
+        // Chỉ giữ lại các thư mục gốc của điểm chia sẻ (nếu cha đã nằm trong danh sách chia sẻ thì không tách thư mục con ra ngoài)
+        Set<Long> candidateIds = candidates.stream().map(Folder::getId).collect(java.util.stream.Collectors.toSet());
+
+        return candidates.stream()
+                .filter(folder -> {
+                    Folder parent = folder.getParent();
+                    while (parent != null) {
+                        if (candidateIds.contains(parent.getId())) {
+                            return false;
+                        }
+                        parent = parent.getParent();
+                    }
+                    return true;
+                })
+                .map(folder -> FolderResponse.from(
+                        folder,
+                        canUploadToFolder(user, folder),
+                        canManageOwner(user, folder),
+                        resolveEffectiveOwner(folder),
+                        hasExplicitOrInheritedOwner(folder)
+                ))
+                .toList();
+    }
+
+    private boolean isInsideDepartmentFolder(Folder folder, Long deptId, String deptName) {
+        Folder curr = folder;
+        while (curr != null) {
+            if (curr.getDefaultDepartment() != null && deptId.equals(curr.getDefaultDepartment().getId())) {
+                return true;
+            }
+            if (curr.getParent() == null && deptName != null && curr.getName() != null
+                    && curr.getName().trim().equalsIgnoreCase(deptName.trim())) {
+                return true;
+            }
+            curr = curr.getParent();
+        }
+        return false;
     }
 
     private void addFolderAndAncestors(Folder folder, Set<Long> visibleIds) {
@@ -335,13 +545,13 @@ public class FolderService {
         }
     }
 
-    private FolderResponse buildTree(Folder folder, List<Folder> all, User currentUser) {
+    private FolderResponse buildTree(Folder folder, List<Folder> all, User currentUser, List<User> allUsers) {
         List<FolderResponse> children = all.stream()
                 .filter(f -> f.getParent() != null && f.getParent().getId().equals(folder.getId()))
-                .map(f -> buildTree(f, all, currentUser))
+                .map(f -> buildTree(f, all, currentUser, allUsers))
                 .toList();
 
-        User u = folder.getCreatedBy();
+        User u = resolveEffectiveOwner(folder, allUsers);
         boolean canUpload = canUploadToFolder(currentUser, folder);
         boolean canManageOwner = canManageOwner(currentUser, folder);
         return new FolderResponse(
@@ -355,16 +565,32 @@ public class FolderService {
                 folder.getCreatedAt(),
                 children,
                 canUpload,
-                canManageOwner
+                canManageOwner,
+                folder.getAccessScope() != null ? folder.getAccessScope() : "RESTRICTED",
+                folder.getGeneralRole() != null ? folder.getGeneralRole().name() : "VIEWER",
+                hasExplicitOrInheritedOwner(folder),
+                u != null ? u.getAvatarUrl() : null
         );
     }
 
     /** Lấy danh sách phân quyền của folder (kế thừa động từ thư mục cha nếu chưa có cấu hình riêng) */
     @Transactional(readOnly = true)
     public List<FolderPermissionResponse> getPermissions(Long folderId) {
+        return getPermissions(folderId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<FolderPermissionResponse> getPermissions(Long folderId, User currentUser) {
         Folder folder = folderRepository.findById(folderId).orElse(null);
         if (folder == null) {
             return List.of();
+        }
+        if (currentUser != null && currentUser.getRole() != UserRole.ADMIN) {
+            List<Folder> allFolders = folderRepository.findAll();
+            Set<Long> visibleFolderIds = getVisibleFolderIds(currentUser, allFolders);
+            if (!visibleFolderIds.contains(folderId)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem phân quyền của thư mục này");
+            }
         }
         List<FolderPermission> directList = folderPermissionRepository.findByFolderId(folderId);
         if (directList != null && !directList.isEmpty()) {
@@ -402,20 +628,44 @@ public class FolderService {
     /** Cập nhật phân quyền cho folder */
     @Transactional
     public List<FolderPermissionResponse> updatePermissions(Long folderId, FolderPermissionUpdateRequest request, User currentUser) {
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
         Folder folder = folderRepository.findById(folderId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Folder not found"));
 
+        if (!canManageOwner(currentUser, folder) && !canModifyFolder(currentUser, folder)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thay đổi phân quyền thư mục này");
+        }
+
+        // Cập nhật phạm vi truy cập chung (accessScope & generalRole)
+        if (request != null) {
+            if (request.accessScope() != null && !request.accessScope().isBlank()) {
+                folder.setAccessScope(request.accessScope().trim().toUpperCase());
+            }
+            if (request.generalRole() != null && !request.generalRole().isBlank()) {
+                try {
+                    PermissionLevel role = PermissionLevel.valueOf(request.generalRole().trim().toUpperCase());
+                    if (role == PermissionLevel.VIEWER || role == PermissionLevel.EDITOR) {
+                        folder.setGeneralRole(role);
+                    }
+                } catch (IllegalArgumentException ignored) {}
+            }
+            folderRepository.save(folder);
+        }
+
         // Cập nhật người phụ trách / chủ sở hữu thư mục nếu có truyền lên
         if (request != null && request.ownerId() != null) {
-            Long currentOwnerId = folder.getCreatedBy() != null ? folder.getCreatedBy().getId() : null;
-            if (!request.ownerId().equals(currentOwnerId)) {
+            User currentEffectiveOwner = resolveEffectiveOwner(folder);
+            Long currentOwnerId = currentEffectiveOwner != null ? currentEffectiveOwner.getId() : null;
+            if (!request.ownerId().equals(currentOwnerId) || folder.getOwner() == null) {
                 if (!canManageOwner(currentUser, folder)) {
                     throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                             "Bạn không có quyền chuyển quyền sở hữu của thư mục này! Chỉ Quản trị viên, chủ sở hữu hiện tại hoặc chủ sở hữu thư mục cha mới có quyền.");
                 }
                 User newOwner = userRepository.findById(request.ownerId()).orElse(null);
                 if (newOwner != null) {
-                    folder.setCreatedBy(newOwner);
+                    folder.setOwner(newOwner);
                     folderRepository.save(folder);
                 }
             }
@@ -461,6 +711,7 @@ public class FolderService {
     private FolderPermissionResponse toResponse(FolderPermission p, boolean inherited, String inheritedFromName) {
         String name = "Không xác định";
         String detail = "";
+        String avatarUrl = null;
 
         if (p.getSubjectType() == PermissionSubjectType.DEPARTMENT) {
             Department dept = departmentRepository.findById(p.getSubjectId()).orElse(null);
@@ -473,6 +724,7 @@ public class FolderService {
             if (u != null) {
                 name = u.getName() != null ? u.getName() : u.getEmail();
                 detail = u.getEmail();
+                avatarUrl = u.getAvatarUrl();
             }
         }
 
@@ -486,7 +738,8 @@ public class FolderService {
                 p.getLevel(),
                 p.getCreatedAt(),
                 inherited,
-                inheritedFromName
+                inheritedFromName,
+                avatarUrl
         );
     }
 
@@ -519,7 +772,7 @@ public class FolderService {
                 return false;
             }
 
-            if (current.getCreatedBy() != null && current.getCreatedBy().getId().equals(user.getId())) {
+            if (isFolderOwnerOrCreator(current, user.getId())) {
                 return true; // Chủ sở hữu thư mục hiện tại hoặc tổ tiên có toàn quyền truy cập
             }
 
@@ -544,20 +797,137 @@ public class FolderService {
         if (user == null || folder == null) return false;
         if (user.getRole() == UserRole.ADMIN) return true;
 
-        // 1. Chủ sở hữu hiện tại của folder
-        if (folder.getCreatedBy() != null && folder.getCreatedBy().getId().equals(user.getId())) {
+        // Trưởng bộ phận quản lý thư mục bộ phận của mình
+        if (folder.getDefaultDepartment() != null && user.getRole() == UserRole.MANAGER
+                && user.getDepartment() != null
+                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+            return true;
+        }
+
+        // 1. Chủ sở hữu hiện tại của folder (trừ thư mục gốc bộ phận)
+        boolean isDepartmentRoot = folder.getParent() == null && folder.getDefaultDepartment() != null;
+        if (!isDepartmentRoot && isFolderOwnerOrCreator(folder, user.getId())) {
             return true;
         }
 
         // 2. Chủ sở hữu của một trong các folder cha (ancestor folders)
         Folder parent = folder.getParent();
         while (parent != null) {
-            if (parent.getCreatedBy() != null && parent.getCreatedBy().getId().equals(user.getId())) {
+            if (isFolderOwnerOrCreator(parent, user.getId())) {
                 return true;
             }
             parent = parent.getParent();
         }
 
+        return false;
+    }
+
+    /**
+     * Xác định chủ sở hữu thực tế của thư mục (có kế thừa từ thư mục cha nếu thư mục con chưa cấu hình riêng):
+     * 1. Nếu thư mục (hoặc cha gần nhất) đã được chỉ định owner tường minh -> dùng owner đó.
+     * 2. Nếu thư mục (hoặc cha gần nhất) thuộc một bộ phận -> lấy Trưởng bộ phận (UserRole.MANAGER) của bộ phận đó.
+     * 3. Ngược lại -> fallback về createdBy.
+     */
+    @Transactional(readOnly = true)
+    public User resolveEffectiveOwner(Folder folder) {
+        return resolveEffectiveOwner(folder, null);
+    }
+
+    private User resolveEffectiveOwner(Folder folder, List<User> cachedUsers) {
+        if (folder == null) return null;
+        Folder curr = folder;
+        Set<Long> visited = new HashSet<>();
+        while (curr != null && visited.add(curr.getId())) {
+            if (curr.getOwner() != null) {
+                return curr.getOwner();
+            }
+            Long deptId = resolveDirectDepartmentId(curr);
+            if (deptId != null) {
+                User creator = curr.getCreatedBy();
+                if (creator != null && creator.getRole() != UserRole.ADMIN) {
+                    return creator;
+                }
+                final Long targetDeptId = deptId;
+                List<User> usersToSearch = cachedUsers != null ? cachedUsers : userRepository.findAll();
+                return usersToSearch.stream()
+                        .filter(u -> u.getDepartment() != null
+                                && targetDeptId.equals(u.getDepartment().getId())
+                                && u.getRole() == UserRole.MANAGER)
+                        .findFirst()
+                        .orElse(null);
+            }
+            curr = curr.getParent();
+        }
+        return folder.getCreatedBy();
+    }
+
+    @Transactional(readOnly = true)
+    public boolean hasExplicitOrInheritedOwner(Folder folder) {
+        Folder curr = folder;
+        Set<Long> visited = new HashSet<>();
+        while (curr != null && visited.add(curr.getId())) {
+            if (curr.getOwner() != null) {
+                return true;
+            }
+            if (resolveDirectDepartmentId(curr) != null) {
+                return false;
+            }
+            curr = curr.getParent();
+        }
+        return false;
+    }
+
+    private Long resolveDirectDepartmentId(Folder folder) {
+        if (folder.getDefaultDepartment() != null) {
+            return folder.getDefaultDepartment().getId();
+        }
+        List<FolderPermission> directPerms = folderPermissionRepository.findByFolderId(folder.getId());
+        if (directPerms != null) {
+            for (FolderPermission p : directPerms) {
+                if (p.getSubjectType() == PermissionSubjectType.DEPARTMENT && p.getSubjectId() != null) {
+                    return p.getSubjectId();
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Kiểm tra quyền chỉnh sửa / đổi tên / xóa thư mục (nghiêm ngặt hơn canUploadToFolder: không cấp mặc định cho mọi thành viên defaultDepartment).
+     */
+    @Transactional(readOnly = true)
+    public boolean canModifyFolder(User user, Folder folder) {
+        if (user == null || folder == null) return false;
+        if (user.getRole() == UserRole.ADMIN) return true;
+        if (folder.getOwner() != null && folder.getOwner().getId().equals(user.getId())) return true;
+        if (folder.getDefaultDepartment() != null && user.getRole() == UserRole.MANAGER
+                && user.getDepartment() != null
+                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+            return true;
+        }
+
+        Folder current = folder;
+        while (current != null) {
+            if (isFolderOwnerOrCreator(current, user.getId())) {
+                return true;
+            }
+            List<FolderPermission> permissions = folderPermissionRepository.findByFolderId(current.getId());
+            java.util.Optional<FolderPermission> userPerm = permissions.stream()
+                    .filter(p -> p.getSubjectType() == PermissionSubjectType.USER && user.getId().equals(p.getSubjectId()))
+                    .findFirst();
+            if (userPerm.isPresent()) {
+                return userPerm.get().getLevel() == PermissionLevel.EDITOR;
+            }
+            if (user.getDepartment() != null) {
+                java.util.Optional<FolderPermission> deptPerm = permissions.stream()
+                        .filter(p -> p.getSubjectType() == PermissionSubjectType.DEPARTMENT && user.getDepartment().getId().equals(p.getSubjectId()))
+                        .findFirst();
+                if (deptPerm.isPresent()) {
+                    return deptPerm.get().getLevel() == PermissionLevel.EDITOR;
+                }
+            }
+            current = current.getParent();
+        }
         return false;
     }
 
@@ -570,21 +940,15 @@ public class FolderService {
         if (user == null || folder == null) return false;
         if (user.getRole() == UserRole.ADMIN) return true;
 
-        // Người tạo thư mục luôn có quyền upload/chỉnh sửa
-        if (folder.getCreatedBy() != null && folder.getCreatedBy().getId().equals(user.getId())) {
-            return true;
-        }
-
-        // Phòng ban mặc định phụ trách thư mục
-        if (folder.getDefaultDepartment() != null && user.getDepartment() != null
-                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+        // Chủ sở hữu thư mục luôn có quyền upload/chỉnh sửa
+        if (isFolderOwnerOrCreator(folder, user.getId())) {
             return true;
         }
 
         Folder current = folder;
         while (current != null) {
             // Chủ sở hữu của thư mục hiện tại hoặc thư mục cha luôn có quyền upload/chỉnh sửa
-            if (current.getCreatedBy() != null && current.getCreatedBy().getId().equals(user.getId())) {
+            if (isFolderOwnerOrCreator(current, user.getId())) {
                 return true;
             }
 
@@ -621,6 +985,18 @@ public class FolderService {
             current = current.getParent();
         }
 
+        // 3. Fallback: Phòng ban mặc định hoặc Toàn công ty (EDITOR)
+        if (folder.getDefaultDepartment() != null && user.getDepartment() != null
+                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+            return true;
+        }
+        if ("COMPANY_WIDE".equalsIgnoreCase(folder.getAccessScope())
+                && folder.getGeneralRole() == PermissionLevel.EDITOR
+                && (folder.getCompany() == null || user.getCompany() == null
+                    || folder.getCompany().getId().equals(user.getCompany().getId()))) {
+            return true;
+        }
+
         return false;
     }
 
@@ -644,7 +1020,7 @@ public class FolderService {
         if (userPerm.isPresent()) {
             return userPerm.get().getLevel() != PermissionLevel.DENY;
         }
-
+    
         // 2. Nếu User không có cấu hình riêng, xét theo Phòng ban
         if (user.getDepartment() != null) {
             return permissions.stream().anyMatch(p ->

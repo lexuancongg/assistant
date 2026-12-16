@@ -40,6 +40,9 @@ export function useWebSocketNotification() {
         const userId = user?.id;
         const deptId = user?.departmentId || user?.department?.id;
         const companyId = user?.companyId || user?.company?.id;
+        const role = (user?.role || '').toUpperCase();
+        const isAdmin = role === 'ADMIN';
+        const isManager = role === 'MANAGER';
 
         const stompClient = new Client({
             webSocketFactory: () => new SockJS(`${API_ROOT}/ws`) as any,
@@ -50,30 +53,30 @@ export function useWebSocketNotification() {
             onConnect: () => {
                 console.log('⚡ STOMP WebSocket connected successfully');
 
-                // 1. Subscribe to Broadcast channel
-                stompClient.subscribe('/topic/notifications', (message: IMessage) => {
-                    handleIncomingMessage(message);
-                });
-
-                // 2. Subscribe to User Personal channel
+                // 1. User Personal channel (tất cả tài khoản đều nhận thông báo cá nhân)
                 if (userId) {
                     stompClient.subscribe(`/topic/user/${userId}`, (message: IMessage) => {
                         handleIncomingMessage(message);
                     });
                 }
 
-                // 3. Subscribe to Department channel
-                if (deptId) {
+                // 2. Department channel (chỉ Chủ bộ phận / MANAGER và ADMIN nhận thông báo toàn bộ phận)
+                if ((isAdmin || isManager) && deptId) {
                     stompClient.subscribe(`/topic/department/${deptId}`, (message: IMessage) => {
                         handleIncomingMessage(message);
                     });
                 }
 
-                // 4. Subscribe to Company channel
-                if (companyId) {
-                    stompClient.subscribe(`/topic/company/${companyId}`, (message: IMessage) => {
+                // 3. Company & Broadcast channels (chỉ ADMIN nhận tất cả)
+                if (isAdmin) {
+                    stompClient.subscribe('/topic/notifications', (message: IMessage) => {
                         handleIncomingMessage(message);
                     });
+                    if (companyId) {
+                        stompClient.subscribe(`/topic/company/${companyId}`, (message: IMessage) => {
+                            handleIncomingMessage(message);
+                        });
+                    }
                 }
             },
             onStompError: (frame) => {

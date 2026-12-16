@@ -118,6 +118,7 @@ export default function OnlyOfficeEditorModal({
                 try {
                     docEditorInstance.current.destroyEditor();
                 } catch (e) {}
+                docEditorInstance.current = null;
             }
         };
     }, [file.id]);
@@ -148,6 +149,7 @@ export default function OnlyOfficeEditorModal({
                 try {
                     docEditorInstance.current.destroyEditor();
                 } catch (e) {}
+                docEditorInstance.current = null;
             }
             onClose();
         }
@@ -174,6 +176,7 @@ export default function OnlyOfficeEditorModal({
                 try {
                     docEditorInstance.current.destroyEditor();
                 } catch (e) {}
+                docEditorInstance.current = null;
             }
             onClose();
         }

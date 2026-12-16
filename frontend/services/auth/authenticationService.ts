@@ -11,26 +11,38 @@ class AuthenticationService{
         this.baseUrl = `${API_ROOT}/api/v1/auth`;
     }
 
-    public async login(authRequest : AuthRequest):Promise<LoginResponse>{
-        const response = await apiClient.post(`${this.baseUrl}/login`,JSON.stringify(authRequest));
-        if(response.ok){
+    private persistAuthSession(json: any, rememberMe: boolean = true, fallbackAvatarUrl: string = ''): void {
+        try {
+            if (typeof window === 'undefined') return;
+            const tokenStorage = rememberMe ? window.localStorage : window.sessionStorage;
+            const staleStorage = rememberMe ? window.sessionStorage : window.localStorage;
+
+            staleStorage.removeItem('accessToken');
+            staleStorage.removeItem('refreshToken');
+            staleStorage.removeItem('authUsername');
+
+            if (json.accessToken) tokenStorage.setItem('accessToken', json.accessToken);
+            if (json.refreshToken) tokenStorage.setItem('refreshToken', json.refreshToken);
+            tokenStorage.setItem('authUsername', json.name || json.email || json.username || '');
+
+            window.localStorage.setItem('user', JSON.stringify({
+                id: json.userId || json.id,
+                name: json.name || json.username || json.email?.split('@')[0] || 'User',
+                email: json.email || '',
+                role: json.role ? json.role.replace('ROLE_', '') : 'USER',
+                avatarUrl: json.avatarUrl || fallbackAvatarUrl || '',
+            }));
+            window.dispatchEvent(new Event('user-profile-updated'));
+        } catch (e) {
+            console.warn('Cannot access web storage', e);
+        }
+    }
+
+    public async login(authRequest: AuthRequest, rememberMe: boolean = true): Promise<LoginResponse> {
+        const response = await apiClient.post(`${this.baseUrl}/login`, JSON.stringify(authRequest));
+        if (response.ok) {
             const json = await response.json();
-            try{
-                // store tokens for later requests (Authorization header is applied automatically by apiClient)
-                if (typeof window !== 'undefined'){
-                    if(json.accessToken) window.localStorage.setItem('accessToken', json.accessToken);
-                    if(json.refreshToken) window.localStorage.setItem('refreshToken', json.refreshToken);
-                    window.localStorage.setItem('authUsername', json.name || json.email || json.username || '');
-                    window.localStorage.setItem('user', JSON.stringify({
-                        id: json.userId || json.id,
-                        name: json.name || json.username || 'Admin',
-                        email: json.email || '',
-                        role: json.role ? json.role.replace('ROLE_', '') : 'ADMIN'
-                    }));
-                }
-            }catch(e){
-                console.warn('Cannot access localStorage', e);
-            }
+            this.persistAuthSession(json, rememberMe);
             return json;
         }
         throw await extractApiError(response, "Đăng nhập thất bại. Vui lòng kiểm tra lại thông tin tài khoản.");
@@ -45,23 +57,7 @@ class AuthenticationService{
         const response = await apiClient.post(`${this.baseUrl}/google-login`, JSON.stringify(payload));
         if (response.ok) {
             const json = await response.json();
-            try {
-                if (typeof window !== 'undefined') {
-                    if (json.accessToken) window.localStorage.setItem('accessToken', json.accessToken);
-                    if (json.refreshToken) window.localStorage.setItem('refreshToken', json.refreshToken);
-                    window.localStorage.setItem('authUsername', json.name || json.email || '');
-                    window.localStorage.setItem('user', JSON.stringify({
-                        id: json.userId || json.id,
-                        name: json.name || json.email?.split('@')[0] || 'User',
-                        email: json.email || '',
-                        role: json.role ? json.role.replace('ROLE_', '') : 'USER',
-                        avatarUrl: json.avatarUrl || avatarUrl || ''
-                    }));
-                    window.dispatchEvent(new Event('user-profile-updated'));
-                }
-            } catch (e) {
-                console.warn('Cannot access localStorage', e);
-            }
+            this.persistAuthSession(json, true, avatarUrl || '');
             return json;
         }
         throw await extractApiError(response, "Đăng nhập Google thất bại.");
@@ -97,13 +93,15 @@ class AuthenticationService{
 
         try{
             if(typeof window !== 'undefined'){
-                window.localStorage.removeItem('accessToken');
-                window.localStorage.removeItem('refreshToken');
-                window.localStorage.removeItem('authUsername');
+                for (const storage of [window.localStorage, window.sessionStorage]) {
+                    storage.removeItem('accessToken');
+                    storage.removeItem('refreshToken');
+                    storage.removeItem('authUsername');
+                }
                 window.localStorage.removeItem('user');
             }
         }catch(e){
-            console.warn('Cannot clear localStorage', e);
+            console.warn('Cannot clear storage', e);
         }
     }
 

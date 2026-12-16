@@ -14,7 +14,10 @@ function DashboardShell({ children }: { children: React.ReactNode }) {
     const [authChecked, setAuthChecked] = useState(false);
 
     useEffect(() => {
-        const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+        const token =
+            typeof window !== 'undefined'
+                ? localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken')
+                : null;
         if (!token) {
             router.replace('/login');
         } else {

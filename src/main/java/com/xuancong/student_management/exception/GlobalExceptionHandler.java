@@ -9,6 +9,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -96,6 +97,11 @@ public class GlobalExceptionHandler {
         body.put("error", "Conflict");
         body.put("message", "Xung đột dữ liệu hoặc vi phạm ràng buộc cơ sở dữ liệu.");
         return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleClientAbort(AsyncRequestNotUsableException ex) {
+        log.debug("Client aborted stream connection: {}", ex.getMessage());
     }
 
     @ExceptionHandler(Exception.class)

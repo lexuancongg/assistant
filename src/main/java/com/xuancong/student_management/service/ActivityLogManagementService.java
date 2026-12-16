@@ -7,6 +7,8 @@ import com.xuancong.student_management.entity.FileItem;
 import com.xuancong.student_management.entity.Folder;
 import com.xuancong.student_management.entity.User;
 import com.xuancong.student_management.entity.enums.ActivityType;
+import com.xuancong.student_management.entity.enums.PermissionLevel;
+import com.xuancong.student_management.entity.enums.UserRole;
 import com.xuancong.student_management.repository.ActivityLogRepository;
 import com.xuancong.student_management.repository.CompanyRepository;
 import com.xuancong.student_management.repository.FileItemRepository;
@@ -14,6 +16,8 @@ import com.xuancong.student_management.repository.UserRepository;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -38,6 +42,10 @@ public class ActivityLogManagementService {
     private final FileItemRepository fileItemRepository;
     private final CompanyRepository companyRepository;
     private final UserRepository userRepository;
+
+    @Lazy
+    @Autowired
+    private FileManagementService fileManagementService;
 
     @PostConstruct
     @Transactional
@@ -65,19 +73,55 @@ public class ActivityLogManagementService {
         }
     }
 
+    @Transactional(readOnly = true)
     public List<ActivityLogResponse> getAll() {
         User currentUser = getAuthenticatedUser();
+        if (currentUser == null) {
+            return List.of();
+        }
         List<ActivityLog> logs;
-        if (currentUser != null && currentUser.getCompany() != null) {
+        if (currentUser.getCompany() != null) {
             logs = activityLogRepository.findByCompanyIdOrderByCreatedAtDesc(currentUser.getCompany().getId());
-            if (logs.isEmpty()) {
-                logs = activityLogRepository.findAllByOrderByCreatedAtDesc();
-            }
-        } else {
+        } else if (currentUser.getRole() == UserRole.ADMIN) {
             logs = activityLogRepository.findAllByOrderByCreatedAtDesc();
+        } else {
+            return List.of();
         }
 
+        boolean isAdmin = currentUser.getRole() == UserRole.ADMIN;
+        boolean isManager = currentUser.getRole() == UserRole.MANAGER;
+        Long userDeptId = currentUser.getDepartment() != null ? currentUser.getDepartment().getId() : null;
+
         return logs.stream()
+                .filter(log -> {
+                    if (isAdmin) return true;
+
+                    boolean isSelfActor = log.getActor() != null && log.getActor().getId().equals(currentUser.getId());
+                    boolean isFileOwner = log.getTargetFile() != null
+                            && log.getTargetFile().getUploadedBy() != null
+                            && log.getTargetFile().getUploadedBy().getId().equals(currentUser.getId());
+
+                    if (isManager) {
+                        if (isSelfActor || isFileOwner) return true;
+                        if (userDeptId != null) {
+                            boolean actorInDept = log.getActor() != null
+                                    && log.getActor().getDepartment() != null
+                                    && userDeptId.equals(log.getActor().getDepartment().getId());
+                            boolean fileInDept = log.getTargetFile() != null
+                                    && log.getTargetFile().getOwnerDepartment() != null
+                                    && userDeptId.equals(log.getTargetFile().getOwnerDepartment().getId());
+                            if (actorInDept || fileInDept) {
+                                return log.getTargetFile() == null
+                                        || log.getTargetFile().getVisibility() != com.xuancong.student_management.entity.enums.FileVisibility.PRIVATE;
+                            }
+                        }
+                        return log.getTargetFile() != null
+                                && fileManagementService.hasFileAccess(log.getTargetFile(), currentUser, PermissionLevel.VIEWER);
+                    }
+
+                    // Tài khoản cá nhân (USER): chỉ nhận thông báo/hoạt động của chính cá nhân mình
+                    return isSelfActor || isFileOwner;
+                })
                 .map(log -> toResponse(log, currentUser))
                 .toList();
     }
@@ -173,7 +217,7 @@ public class ActivityLogManagementService {
 
         String action = actionLabel(log);
         String type = log.getActionType().name().toLowerCase();
-        String timestamp = FMT.format(log.getCreatedAt());
+        String timestamp = log.getCreatedAt() != null ? FMT.format(log.getCreatedAt()) : "";
 
         String actorEmail = log.getActor() != null ? log.getActor().getEmail() : null;
         String actorAvatarUrl = log.getActor() != null ? log.getActor().getAvatarUrl() : null;

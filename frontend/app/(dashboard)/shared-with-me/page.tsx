@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useMemo, useRef, Suspense } from 'react';
+import React, { useEffect, useState, useMemo, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 import {
     Check,
@@ -38,6 +38,9 @@ import {
 import toast from 'react-hot-toast';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { FileItemDto } from '@/services/files/fileManagementService';
+import folderService from '@/services/folder/folderService';
+import ShareModal from '@/components/files/permissions/ShareModal';
+import apiClient, { API_ROOT, normalizeUrl } from '@/utils/api/apiClientFixed';
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import UserAvatar from '@/components/common/UserAvatar';
 
@@ -48,12 +51,18 @@ interface SharedItem {
     isFolder?: boolean;
     fileType?: string;
     size?: string;
+    folderId?: string | number | null;
+    folderName?: string | null;
     sharedByEmail: string;
     sharedByName?: string;
     sharedDate: string;
     sharedTimestamp: number;
     group: string;
     thumbnailPath?: string;
+}
+
+function getItemKey(item: Pick<SharedItem, 'id' | 'isFolder'>): string {
+    return `${item.isFolder ? 'folder' : 'file'}-${item.id}`;
 }
 
 // File Type visual configuration matching Google Drive
@@ -186,16 +195,24 @@ function getGroupFromDate(dateStr?: string): string {
 
         const now = new Date();
         const diffDays = Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
+        const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
 
-        if (diffDays <= 30) {
+        if (diffDays <= 7) {
             return 'Gần đây';
-        } else if (diffDays <= 60) {
+        }
+        if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
+            return 'Tháng này';
+        }
+        if (d.getFullYear() === prevMonthDate.getFullYear() && d.getMonth() === prevMonthDate.getMonth()) {
             return 'Tháng trước';
-        } else if (d.getFullYear() === now.getFullYear()) {
-            return 'Đầu năm nay';
-        } else {
+        }
+        if (d.getFullYear() === now.getFullYear()) {
+            return 'Trước đó trong năm nay';
+        }
+        if (d.getFullYear() === now.getFullYear() - 1) {
             return 'Năm ngoái';
         }
+        return 'Cũ hơn';
     } catch {
         return 'Gần đây';
     }
@@ -229,6 +246,16 @@ function SharedWithMeContent() {
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [showInfoPanel, setShowInfoPanel] = useState(false);
     const [sortDirection, setSortDirection] = useState<'desc' | 'asc'>('desc');
+    const [sortField, setSortField] = useState<'date' | 'name'>('date');
+    const [folderBreadcrumbs, setFolderBreadcrumbs] = useState<{ id: string | number; name: string }[]>([]);
+    const [currentUserEmail, setCurrentUserEmail] = useState('');
+    const [shareTarget, setShareTarget] = useState<{
+        isOpen: boolean;
+        fileId?: string | number;
+        fileName?: string;
+        folderId?: string | number;
+        folderName?: string;
+    }>({ isOpen: false });
 
     // Context Menu State
     const [contextMenu, setContextMenu] = useState<{
@@ -240,112 +267,212 @@ function SharedWithMeContent() {
     // Current selected item for detail panel
     const selectedItem = useMemo(() => {
         if (selectedIds.length === 0) return null;
-        return items.find((i) => i.id.toString() === selectedIds[0]) || null;
+        return items.find((i) => getItemKey(i) === selectedIds[0]) || null;
     }, [selectedIds, items]);
 
-    // Load REAL DATA from Database via API
-    useEffect(() => {
-        const loadSharedData = async () => {
-            setLoading(true);
+    const loadSharedData = async () => {
+        setLoading(true);
+        try {
+            // 1. Resolve current logged in user (localStorage, sessionStorage, or /api/v1/auth/me)
+            let resolvedEmail = '';
             try {
-                // 1. Get current logged in user
-                let currentUserEmail = '';
-                let currentUserName = '';
-                try {
-                    const storedUser = localStorage.getItem('user');
-                    if (storedUser) {
-                        const u = JSON.parse(storedUser);
-                        currentUserEmail = (u.email || '').toLowerCase().trim();
-                        currentUserName = (u.name || '').toLowerCase().trim();
+                const storedUser = localStorage.getItem('user') || sessionStorage.getItem('user');
+                if (storedUser) {
+                    const u = JSON.parse(storedUser);
+                    resolvedEmail = (u.email || '').toLowerCase().trim();
+                }
+                const storedName = localStorage.getItem('authUsername') || sessionStorage.getItem('authUsername');
+                if (storedName && !resolvedEmail) {
+                    resolvedEmail = storedName.toLowerCase().trim();
+                }
+            } catch (e) {}
+
+            try {
+                const meRes = await apiClient.get(`${API_ROOT}/api/v1/auth/me`);
+                if (meRes.ok) {
+                    const meData = await meRes.json();
+                    if (meData?.authenticated && meData?.user?.email) {
+                        resolvedEmail = meData.user.email.toLowerCase().trim();
                     }
-                    const storedName = localStorage.getItem('authUsername');
-                    if (storedName && !currentUserEmail) {
-                        currentUserEmail = storedName.toLowerCase().trim();
-                    }
-                } catch (e) {}
+                }
+            } catch {}
 
-                // 2. Get list of files user explicitly removed from their shared list
-                let removedIds: string[] = [];
+            setCurrentUserEmail(resolvedEmail);
+
+            // 2. Get list of items this specific user explicitly removed from their shared list
+            const removedStorageKey = `shared_removed_ids_${resolvedEmail || 'anon'}`;
+            let removedIds: string[] = [];
+            try {
+                const storedRemoved = localStorage.getItem(removedStorageKey);
+                if (storedRemoved) removedIds = JSON.parse(storedRemoved);
+            } catch (e) {}
+
+            const activeFolderId =
+                folderBreadcrumbs.length > 0 ? folderBreadcrumbs[folderBreadcrumbs.length - 1].id : null;
+
+            const parseTimestamp = (dateStr?: string) => {
+                if (!dateStr) return Date.now();
                 try {
-                    const storedRemoved = localStorage.getItem('shared_removed_ids');
-                    if (storedRemoved) removedIds = JSON.parse(storedRemoved);
-                } catch (e) {}
+                    if (dateStr.includes('/')) {
+                        const parts = dateStr.split(' ')[0].split('/');
+                        const t = new Date(
+                            parseInt(parts[2], 10),
+                            parseInt(parts[1], 10) - 1,
+                            parseInt(parts[0], 10)
+                        ).getTime();
+                        return isNaN(t) ? Date.now() : t;
+                    }
+                    const t = new Date(dateStr).getTime();
+                    return isNaN(t) ? Date.now() : t;
+                } catch {
+                    return Date.now();
+                }
+            };
 
-                // 3. Fetch real files from Backend
-                const filesFromDb: FileItemDto[] = await fileManagementService.getSharedWithMeFiles();
+            let mappedFolders: SharedItem[] = [];
+            let mappedFiles: SharedItem[] = [];
 
-                // 4. Map DB files into SharedItem, filtering out any file owned/uploaded by current user
-                const mappedItems: SharedItem[] = filesFromDb
-                    .filter((f) => {
-                        // Exclude removed files
-                        if (removedIds.includes(f.id.toString())) return false;
+            if (activeFolderId !== null) {
+                // Đang mở bên trong một thư mục được chia sẻ: tải thư mục con và tệp con trực tiếp
+                const [treeRes, filesRes] = await Promise.allSettled([
+                    folderService.getFolderTree(),
+                    fileManagementService.getActiveFiles(),
+                ]);
+                if (treeRes.status === 'rejected' && filesRes.status === 'rejected') {
+                    toast.error('Không thể tải nội dung thư mục');
+                }
+                const treeNodes: any[] = treeRes.status === 'fulfilled' ? treeRes.value : [];
+                const activeFiles: FileItemDto[] = filesRes.status === 'fulfilled' ? filesRes.value : [];
 
-                        // Exclude files uploaded by current user
-                        const fileOwnerEmail = (f.uploadedByEmail || '').toLowerCase().trim();
-                        const fileOwnerName = (f.uploadedByName || '').toLowerCase().trim();
-
-                        if (currentUserEmail && fileOwnerEmail === currentUserEmail) {
-                            return false;
+                const findNode = (nodes: any[], idStr: string): any | null => {
+                    for (const n of nodes || []) {
+                        if (String(n.id) === idStr) return n;
+                        if (n.children) {
+                            const found = findNode(n.children, idStr);
+                            if (found) return found;
                         }
-                        if (currentUserName && fileOwnerName === currentUserName) {
-                            return false;
-                        }
+                    }
+                    return null;
+                };
 
-                        return true;
+                const currentFolderNode = findNode(treeNodes, String(activeFolderId));
+                const childFolders: any[] = currentFolderNode?.children || [];
+                mappedFolders = childFolders.map((fld) => {
+                    const dateVal = fld.updatedAt || fld.createdAt;
+                    return {
+                        id: fld.id,
+                        name: fld.name,
+                        isFolder: true,
+                        size: '—',
+                        sharedByEmail: fld.ownerEmail || fld.ownerName || 'Thành viên chia sẻ',
+                        sharedByName: fld.ownerName || 'Thành viên',
+                        sharedDate: formatSharedDate(dateVal),
+                        sharedTimestamp: parseTimestamp(dateVal),
+                        group: getGroupFromDate(dateVal),
+                    };
+                });
+
+                mappedFiles = activeFiles
+                    .filter((f) => f.folderId !== null && String(f.folderId) === String(activeFolderId))
+                    .map((f) => ({
+                        id: f.id,
+                        name: f.name,
+                        isFolder: false,
+                        fileType: f.fileType,
+                        size: f.size || '—',
+                        folderId: f.folderId ?? null,
+                        folderName: f.folderName ?? null,
+                        sharedByEmail: f.uploadedByEmail || f.owner || 'Thành viên chia sẻ',
+                        sharedByName: f.uploadedByName || f.owner || 'Thành viên',
+                        sharedDate: formatSharedDate(f.updatedAt),
+                        sharedTimestamp: parseTimestamp(f.updatedAt),
+                        group: getGroupFromDate(f.updatedAt),
+                        thumbnailPath: f.thumbnailPath,
+                    }));
+            } else {
+                // Cấp ngoài của "Được chia sẻ với tôi": chỉ hiện các điểm chia sẻ gốc (chuẩn Google Drive)
+                const [filesRes, foldersRes] = await Promise.allSettled([
+                    fileManagementService.getSharedWithMeFiles(),
+                    folderService.getSharedWithMeFolders(),
+                ]);
+
+                if (filesRes.status === 'rejected' && foldersRes.status === 'rejected') {
+                    toast.error('Không thể tải danh sách tệp được chia sẻ từ máy chủ');
+                }
+
+                const filesFromDb: FileItemDto[] = filesRes.status === 'fulfilled' ? filesRes.value : [];
+                const foldersFromDb: any[] = foldersRes.status === 'fulfilled' ? foldersRes.value : [];
+
+                mappedFolders = foldersFromDb
+                    .filter((fld) => {
+                        const key = `folder-${fld.id}`;
+                        if (removedIds.includes(key) || removedIds.includes(String(fld.id))) return false;
+                        const ownerEmail = (fld.ownerEmail || '').toLowerCase().trim();
+                        return !(resolvedEmail && ownerEmail && ownerEmail === resolvedEmail);
                     })
-                    .map((f) => {
-                        let timestamp = Date.now();
-                        if (f.updatedAt) {
-                            try {
-                                if (f.updatedAt.includes('/')) {
-                                    const parts = f.updatedAt.split(' ')[0].split('/');
-                                    timestamp = new Date(
-                                        parseInt(parts[2], 10),
-                                        parseInt(parts[1], 10) - 1,
-                                        parseInt(parts[0], 10)
-                                    ).getTime();
-                                } else {
-                                    timestamp = new Date(f.updatedAt).getTime();
-                                }
-                            } catch {}
-                        }
-
-                        const sharerEmail = f.uploadedByEmail || f.owner || 'Thành viên chia sẻ';
-                        const sharerName = f.uploadedByName || f.owner || 'Thành viên';
-
+                    .map((fld) => {
+                        const dateVal = fld.updatedAt || fld.createdAt;
                         return {
-                            id: f.id,
-                            name: f.name,
-                            fileType: f.fileType,
-                            size: f.size || '1.0 MB',
-                            sharedByEmail: sharerEmail,
-                            sharedByName: sharerName,
-                            sharedDate: formatSharedDate(f.updatedAt),
-                            sharedTimestamp: isNaN(timestamp) ? Date.now() : timestamp,
-                            group: getGroupFromDate(f.updatedAt),
-                            thumbnailPath: f.thumbnailPath,
+                            id: fld.id,
+                            name: fld.name,
+                            isFolder: true,
+                            size: '—',
+                            sharedByEmail: fld.ownerEmail || fld.ownerName || 'Thành viên chia sẻ',
+                            sharedByName: fld.ownerName || 'Thành viên',
+                            sharedDate: formatSharedDate(dateVal),
+                            sharedTimestamp: parseTimestamp(dateVal),
+                            group: getGroupFromDate(dateVal),
                         };
                     });
 
-                setItems(mappedItems);
-
-                // Auto-select first item if available
-                if (mappedItems.length > 0) {
-                    setSelectedIds([mappedItems[0].id.toString()]);
-                } else {
-                    setSelectedIds([]);
-                }
-            } catch (err) {
-                console.error('Lỗi tải dữ liệu tệp được chia sẻ từ cơ sở dữ liệu:', err);
-                setItems([]);
-                setSelectedIds([]);
-            } finally {
-                setLoading(false);
+                mappedFiles = filesFromDb
+                    .filter((f) => {
+                        if (removedIds.includes(f.id.toString())) return false;
+                        const fileOwnerEmail = (f.uploadedByEmail || '').toLowerCase().trim();
+                        if (resolvedEmail && fileOwnerEmail && fileOwnerEmail === resolvedEmail) {
+                            return false;
+                        }
+                        return true;
+                    })
+                    .map((f) => ({
+                        id: f.id,
+                        name: f.name,
+                        isFolder: false,
+                        fileType: f.fileType,
+                        size: f.size || '—',
+                        folderId: f.folderId ?? null,
+                        folderName: f.folderName ?? null,
+                        sharedByEmail: f.uploadedByEmail || f.owner || 'Thành viên chia sẻ',
+                        sharedByName: f.uploadedByName || f.owner || 'Thành viên',
+                        sharedDate: formatSharedDate(f.updatedAt),
+                        sharedTimestamp: parseTimestamp(f.updatedAt),
+                        group: getGroupFromDate(f.updatedAt),
+                        thumbnailPath: f.thumbnailPath,
+                    }));
             }
-        };
 
+            const mappedItems = [...mappedFolders, ...mappedFiles];
+            setItems(mappedItems);
+
+            if (mappedItems.length > 0) {
+                setSelectedIds([getItemKey(mappedItems[0])]);
+            } else {
+                setSelectedIds([]);
+            }
+        } catch (err) {
+            console.error('Lỗi tải dữ liệu tệp được chia sẻ từ cơ sở dữ liệu:', err);
+            toast.error('Lỗi tải danh sách tài liệu được chia sẻ');
+            setItems([]);
+            setSelectedIds([]);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    // Load REAL DATA from Database via API
+    useEffect(() => {
         loadSharedData();
-    }, []);
+    }, [folderBreadcrumbs]);
 
     // Close context menu on global click or Escape
     useEffect(() => {
@@ -364,38 +491,47 @@ function SharedWithMeContent() {
     }, []);
 
     // Handle Item Click (Single click selects item)
-    const handleItemClick = (id: string | number, e: React.MouseEvent) => {
+    const handleItemClick = (itemKey: string, e: React.MouseEvent) => {
         e.stopPropagation();
-        const idStr = id.toString();
         if (e.ctrlKey || e.metaKey) {
             setSelectedIds((prev) =>
-                prev.includes(idStr) ? prev.filter((i) => i !== idStr) : [...prev, idStr]
+                prev.includes(itemKey) ? prev.filter((i) => i !== itemKey) : [...prev, itemKey]
             );
         } else {
-            setSelectedIds([idStr]);
+            setSelectedIds([itemKey]);
         }
     };
 
-    // Handle Double Click (Open Preview or Folder)
+    // Handle Double Click (Open Folder inside /shared-with-me or Open File Preview)
     const handleItemDoubleClick = (item: SharedItem) => {
         if (item.isFolder) {
-            toast.success(`Mở thư mục "${item.name}"`);
+            setFolderBreadcrumbs((prev) => [...prev, { id: item.id, name: item.name }]);
         } else {
-            toast.success(`Xem trước tài liệu "${item.name}"`);
-            router.push(`/files/detail?id=${item.id}&name=${encodeURIComponent(item.name)}`);
+            router.push(`/files?fileId=${item.id}&fileName=${encodeURIComponent(item.name)}`);
         }
+        setContextMenu(null);
     };
 
-    // Open Context Menu on Right Click
+    // Open Context Menu on Right Click or Toolbar Button
     const handleContextMenu = (item: SharedItem, e: React.MouseEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        setSelectedIds([item.id.toString()]);
+        const key = getItemKey(item);
+        if (!selectedIds.includes(key)) {
+            setSelectedIds([key]);
+        }
 
         const menuWidth = 260;
-        const menuHeight = 360;
-        const x = e.clientX + menuWidth > window.innerWidth ? window.innerWidth - menuWidth - 10 : e.clientX;
-        const y = e.clientY + menuHeight > window.innerHeight ? window.innerHeight - menuHeight - 10 : e.clientY;
+        const menuHeight = 320;
+        let clientX = e.clientX;
+        let clientY = e.clientY;
+        if (clientX === 0 && clientY === 0 && e.currentTarget instanceof HTMLElement) {
+            const rect = e.currentTarget.getBoundingClientRect();
+            clientX = rect.left;
+            clientY = rect.bottom + 4;
+        }
+        const x = clientX + menuWidth > window.innerWidth ? window.innerWidth - menuWidth - 10 : clientX;
+        const y = clientY + menuHeight > window.innerHeight ? window.innerHeight - menuHeight - 10 : clientY;
 
         setContextMenu({ x, y, item });
     };
@@ -406,17 +542,20 @@ function SharedWithMeContent() {
         if (!target) return;
 
         const targetIdStr = target.id.toString();
-        setItems((prev) => prev.filter((i) => i.id.toString() !== targetIdStr));
-        setSelectedIds((prev) => prev.filter((id) => id !== targetIdStr));
+        const targetKey = getItemKey(target);
+        const storageVal = target.isFolder ? `folder-${targetIdStr}` : targetIdStr;
+        setItems((prev) => prev.filter((i) => getItemKey(i) !== targetKey));
+        setSelectedIds((prev) => prev.filter((id) => id !== targetKey));
         setContextMenu(null);
 
-        // Save removed ID
+        // Save removed ID scoped per user
+        const removedStorageKey = `shared_removed_ids_${currentUserEmail || 'anon'}`;
         try {
-            const stored = localStorage.getItem('shared_removed_ids');
+            const stored = localStorage.getItem(removedStorageKey);
             const arr = stored ? JSON.parse(stored) : [];
-            if (!arr.includes(targetIdStr)) {
-                arr.push(targetIdStr);
-                localStorage.setItem('shared_removed_ids', JSON.stringify(arr));
+            if (!arr.includes(storageVal)) {
+                arr.push(storageVal);
+                localStorage.setItem(removedStorageKey, JSON.stringify(arr));
             }
         } catch (e) {}
 
@@ -437,44 +576,82 @@ function SharedWithMeContent() {
     };
 
     // Handle Download
-    const handleDownload = (item: SharedItem) => {
-        if (item.isFolder) {
-            toast('Thư mục đang được đóng gói dưới dạng ZIP để tải xuống...', { icon: '📦' });
-        } else {
-            const url = `http://localhost:8080/api/v1/files/${item.id}/download`;
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = item.name;
-            a.target = '_blank';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            toast.success(`Đang tải xuống "${item.name}"`);
-        }
+    const handleDownload = async (item: SharedItem) => {
         setContextMenu(null);
+        const toastId = `dl-shared-${item.isFolder ? 'folder' : 'file'}-${item.id}`;
+        if (item.isFolder) {
+            toast.loading(`Đang nén và tải xuống thư mục "${item.name}"...`, { id: toastId });
+            try {
+                await folderService.downloadFolder(item.id, item.name);
+                toast.success(`Đã tải xuống thư mục "${item.name}"`, { id: toastId });
+            } catch (err: any) {
+                toast.error(err?.message || 'Không thể tải xuống thư mục', { id: toastId });
+            }
+        } else {
+            toast.loading(`Đang tạo liên kết tải xuống "${item.name}"...`, { id: toastId });
+            try {
+                const tokenRes = await fileManagementService.createDownloadToken(item.id);
+                const targetUrl = tokenRes.directUrl || normalizeUrl(tokenRes.downloadUrl);
+                const a = document.createElement('a');
+                a.href = targetUrl;
+                a.download = tokenRes.fileName || item.name;
+                a.target = '_blank';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                toast.success(`Đang tải xuống "${tokenRes.fileName || item.name}"`, { id: toastId });
+            } catch (err: any) {
+                toast.error(err?.message || 'Không thể tải xuống tài liệu', { id: toastId });
+            }
+        }
     };
 
     // Handle Copy Link
     const handleCopyLink = (item: SharedItem) => {
-        const link = `${window.location.origin}/files?fileId=${item.id}`;
+        const link = item.isFolder
+            ? `${window.location.origin}/files?folderId=${item.id}&folderName=${encodeURIComponent(item.name)}`
+            : `${window.location.origin}/files?fileId=${item.id}`;
         navigator.clipboard.writeText(link);
         toast.success('Đã sao chép đường liên kết vào khay nhớ tạm');
         setContextMenu(null);
     };
 
+    // Handle Make a Copy
+    const handleCopyFile = async (item: SharedItem) => {
+        setContextMenu(null);
+        if (item.isFolder) {
+            toast('Chưa hỗ trợ tạo bản sao cho cả thư mục', { icon: '📁' });
+            return;
+        }
+        const toastId = `copy-shared-${item.id}`;
+        toast.loading(`Đang tạo bản sao "${item.name}"...`, { id: toastId });
+        try {
+            await fileManagementService.copyFile(item.id);
+            toast.success(`Đã tạo bản sao của "${item.name}" trong Drive của bạn`, { id: toastId });
+        } catch (err: any) {
+            toast.error(err?.message || 'Không thể tạo bản sao tài liệu', { id: toastId });
+        }
+    };
+
     // Sort items
     const sortedItems = useMemo(() => {
         return [...items].sort((a, b) => {
-            if (sortDirection === 'desc') {
-                return b.sharedTimestamp - a.sharedTimestamp;
-            } else {
-                return a.sharedTimestamp - b.sharedTimestamp;
+            if (sortField === 'name') {
+                return sortDirection === 'asc'
+                    ? a.name.localeCompare(b.name, 'vi')
+                    : b.name.localeCompare(a.name, 'vi');
             }
+            return sortDirection === 'desc'
+                ? b.sharedTimestamp - a.sharedTimestamp
+                : a.sharedTimestamp - b.sharedTimestamp;
         });
-    }, [items, sortDirection]);
+    }, [items, sortDirection, sortField]);
 
-    // Group sorted items into section headers
+    // Group sorted items into section headers (flat Google Drive style)
     const groupedItems = useMemo(() => {
+        if (folderBreadcrumbs.length > 0) {
+            return { 'Nội dung thư mục': sortedItems };
+        }
         const groups: { [key: string]: SharedItem[] } = {};
         sortedItems.forEach((item) => {
             const g = item.group || 'Khác';
@@ -482,15 +659,49 @@ function SharedWithMeContent() {
             groups[g].push(item);
         });
         return groups;
-    }, [sortedItems]);
+    }, [sortedItems, folderBreadcrumbs]);
 
     return (
         <div className="flex flex-col h-[calc(100vh-56px)] bg-white dark:bg-slate-900 font-sans select-none overflow-hidden">
-            {/* ── ROW 1: TITLE & RIGHT CONTROLS (ALWAYS VISIBLE) ── */}
+            {/* ── ROW 1: TITLE / BREADCRUMB & RIGHT CONTROLS (ALWAYS VISIBLE) ── */}
             <div className="h-14 px-4 sm:px-6 flex items-center justify-between shrink-0">
-                <h1 className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100">
-                    Được chia sẻ với tôi
-                </h1>
+                <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                    <button
+                        type="button"
+                        onClick={() => setFolderBreadcrumbs([])}
+                        className={`text-[22px] font-normal truncate transition cursor-pointer ${
+                            folderBreadcrumbs.length > 0
+                                ? 'text-[#444746] hover:text-[#1F1F1F] dark:text-slate-400 dark:hover:text-slate-100'
+                                : 'text-[#1F1F1F] dark:text-slate-100'
+                        }`}
+                    >
+                        Được chia sẻ với tôi
+                    </button>
+                    {folderBreadcrumbs.map((crumb, idx) => {
+                        const isLast = idx === folderBreadcrumbs.length - 1;
+                        return (
+                            <React.Fragment key={`${crumb.id}-${idx}`}>
+                                <ChevronRight className="w-5 h-5 text-gray-400 shrink-0" />
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (!isLast) {
+                                            setFolderBreadcrumbs((prev) => prev.slice(0, idx + 1));
+                                        }
+                                    }}
+                                    className={`text-[20px] font-normal truncate max-w-[220px] transition ${
+                                        isLast
+                                            ? 'text-[#1F1F1F] dark:text-slate-100 cursor-default'
+                                            : 'text-[#444746] hover:text-[#1F1F1F] dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer'
+                                    }`}
+                                    title={crumb.name}
+                                >
+                                    {crumb.name}
+                                </button>
+                            </React.Fragment>
+                        );
+                    })}
+                </div>
 
                 {/* Right controls: View mode pill + Info drawer toggle */}
                 <div className="flex items-center gap-2">
@@ -573,7 +784,11 @@ function SharedWithMeContent() {
                             type="button"
                             onClick={() => {
                                 if (selectedItem) {
-                                    router.push(`/files/permissions?name=${encodeURIComponent(selectedItem.name)}`);
+                                    setShareTarget(
+                                        selectedItem.isFolder
+                                            ? { isOpen: true, folderId: selectedItem.id, folderName: selectedItem.name }
+                                            : { isOpen: true, fileId: selectedItem.id, fileName: selectedItem.name }
+                                    );
                                 }
                             }}
                             className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-full transition cursor-pointer"
@@ -583,19 +798,16 @@ function SharedWithMeContent() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => selectedItem && handleDownload(selectedItem)}
+                            onClick={() => {
+                                selectedIds.forEach((key) => {
+                                    const found = items.find((i) => getItemKey(i) === key);
+                                    if (found) handleDownload(found);
+                                });
+                            }}
                             className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-full transition cursor-pointer"
                             title="Tải xuống"
                         >
                             <Download className="w-4 h-4" />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => toast('Tính năng di chuyển lối tắt vào Drive của bạn', { icon: '📁' })}
-                            className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-full transition cursor-pointer"
-                            title="Thêm lối tắt vào Drive"
-                        >
-                            <FolderInput className="w-4 h-4" />
                         </button>
                         {/* Disabled Trash button matching Google Drive */}
                         <button
@@ -636,15 +848,10 @@ function SharedWithMeContent() {
                         </div>
                     ) : items.length === 0 ? (
                         /* Google Drive Basic Empty State */
-                        <div className="py-20 flex flex-col items-center justify-center text-center select-none">
-                            <div className="w-20 h-20 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#747775] dark:text-slate-400 mb-3">
-                                <Users className="w-9 h-9 stroke-[1.5]" />
-                            </div>
-                            <h3 className="text-base font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        <div className="py-24 flex flex-col items-center justify-center text-center select-none">
+                            <Users className="w-7 h-7 text-[#747775] dark:text-slate-400 stroke-[1.5] mb-2.5" />
+                            <p className="text-[13px] font-normal text-[#444746] dark:text-slate-400">
                                 Chưa có tệp nào được chia sẻ với bạn
-                            </h3>
-                            <p className="text-[12.5px] text-[#747775] dark:text-slate-400 max-w-sm mt-1">
-                                Các tệp hoặc thư mục được chia sẻ với bạn sẽ xuất hiện tại đây.
                             </p>
                         </div>
                     ) : viewMode === 'list' ? (
@@ -680,11 +887,15 @@ function SharedWithMeContent() {
                                         <th className="py-2 pr-3 w-[10%] text-right font-normal">
                                             <button
                                                 type="button"
-                                                onClick={() => toast('Bộ lọc sắp xếp tài liệu')}
+                                                onClick={() => {
+                                                    setSortField((prev) => (prev === 'date' ? 'name' : 'date'));
+                                                    setSortDirection('asc');
+                                                }}
                                                 className="inline-flex items-center gap-1 text-[#444746] hover:text-gray-900 dark:text-slate-400 dark:hover:text-slate-200 transition cursor-pointer"
+                                                title={sortField === 'date' ? 'Đang xếp theo ngày chia sẻ — nhấn để xếp theo tên' : 'Đang xếp theo tên — nhấn để xếp theo ngày'}
                                             >
                                                 <SlidersHorizontal className="w-3 h-3 rotate-90" />
-                                                <span className="text-[12px]">Sắp xếp</span>
+                                                <span className="text-[12px]">{sortField === 'name' ? 'Theo tên' : 'Sắp xếp'}</span>
                                             </button>
                                         </th>
                                     </tr>
@@ -704,16 +915,15 @@ function SharedWithMeContent() {
 
                                             {/* Real DB Items inside this Group */}
                                             {groupList.map((item) => {
-                                                const isSelected = selectedIds.includes(item.id.toString());
+                                                const itemKey = getItemKey(item);
+                                                const isSelected = selectedIds.includes(itemKey);
                                                 const config = getFileTypeConfig(item.fileType || '', item.isFolder);
                                                 const Icon = config.icon;
-                                                const avatarClass = getAvatarColor(item.sharedByEmail);
-                                                const initial = item.sharedByEmail.charAt(0).toUpperCase();
 
                                                 return (
                                                     <tr
-                                                        key={item.id}
-                                                        onClick={(e) => handleItemClick(item.id, e)}
+                                                        key={itemKey}
+                                                        onClick={(e) => handleItemClick(itemKey, e)}
                                                         onDoubleClick={() => handleItemDoubleClick(item)}
                                                         onContextMenu={(e) => handleContextMenu(item, e)}
                                                         className={`group transition-colors cursor-pointer select-none h-10 border-b border-gray-50/60 dark:border-slate-800/40 ${
@@ -738,7 +948,6 @@ function SharedWithMeContent() {
                                                                 >
                                                                     {item.name}
                                                                 </span>
-                                                                {/* Shared with others icon indicator 👥 */}
                                                                 <span title="Được chia sẻ">
                                                                     <Users className="w-3.5 h-3.5 text-gray-500 shrink-0 ml-0.5" />
                                                                 </span>
@@ -791,16 +1000,15 @@ function SharedWithMeContent() {
                         /* ── GRID VIEW (CARDS) ── */
                         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 mt-2 pb-6">
                             {sortedItems.map((item) => {
-                                const isSelected = selectedIds.includes(item.id.toString());
+                                const itemKey = getItemKey(item);
+                                const isSelected = selectedIds.includes(itemKey);
                                 const config = getFileTypeConfig(item.fileType || '', item.isFolder);
                                 const Icon = config.icon;
-                                const avatarClass = getAvatarColor(item.sharedByEmail);
-                                const initial = item.sharedByEmail.charAt(0).toUpperCase();
 
                                 return (
                                     <div
-                                        key={item.id}
-                                        onClick={(e) => handleItemClick(item.id, e)}
+                                        key={itemKey}
+                                        onClick={(e) => handleItemClick(itemKey, e)}
                                         onDoubleClick={() => handleItemDoubleClick(item)}
                                         onContextMenu={(e) => handleContextMenu(item, e)}
                                         className={`rounded-2xl p-3 flex flex-col justify-between transition-all duration-150 group relative shadow-2xs cursor-pointer select-none ${
@@ -944,7 +1152,7 @@ function SharedWithMeContent() {
                                             <div className="flex justify-between">
                                                 <span className="text-gray-400">Kích thước</span>
                                                 <span className="font-medium text-gray-700 dark:text-slate-200">
-                                                    {selectedItem.size || '1.2 MB'}
+                                                    {selectedItem.size || '—'}
                                                 </span>
                                             </div>
                                             <div className="flex justify-between">
@@ -954,9 +1162,9 @@ function SharedWithMeContent() {
                                                 </span>
                                             </div>
                                             <div className="flex justify-between">
-                                                <span className="text-gray-400">Quyền của bạn</span>
+                                                <span className="text-gray-400">Phạm vi</span>
                                                 <span className="font-medium text-emerald-600 dark:text-emerald-400">
-                                                    Xem &amp; Nhận xét
+                                                    Được chia sẻ
                                                 </span>
                                             </div>
                                         </div>
@@ -1045,10 +1253,7 @@ function SharedWithMeContent() {
 
                         <button
                             type="button"
-                            onClick={() => {
-                                toast.success(`Đã tạo bản sao của "${contextMenu.item.name}" trong Drive của bạn`);
-                                setContextMenu(null);
-                            }}
+                            onClick={() => handleCopyFile(contextMenu.item)}
                             className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                         >
                             <div className="flex items-center gap-2.5">
@@ -1059,7 +1264,7 @@ function SharedWithMeContent() {
                         </button>
                     </div>
 
-                    {/* Block 2: Hỏi Gemini, Bản tổng quan bằng âm thanh */}
+                    {/* Block 2: Hỏi Gemini */}
                     <div className="py-1">
                         <button
                             type="button"
@@ -1074,28 +1279,19 @@ function SharedWithMeContent() {
                                 Mới
                             </span>
                         </button>
-
-                        <button
-                            type="button"
-                            onClick={() => {
-                                toast('Tính năng Bản tổng quan bằng âm thanh đang hoàn thiện', { icon: '🎙' });
-                                setContextMenu(null);
-                            }}
-                            className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                        >
-                            <div className="flex items-center gap-2.5">
-                                <Mic className="w-4 h-4 text-gray-500" />
-                                <span className="truncate">Tạo bản tổng quan bằng âm...</span>
-                            </div>
-                        </button>
                     </div>
 
-                    {/* Block 3: Chia sẻ, Sắp xếp, Chi tiết */}
+                    {/* Block 3: Chia sẻ, Sao chép liên kết, Chi tiết */}
                     <div className="py-1">
                         <button
                             type="button"
                             onClick={() => {
-                                router.push(`/files/permissions?name=${encodeURIComponent(contextMenu.item.name)}`);
+                                const item = contextMenu.item;
+                                setShareTarget(
+                                    item.isFolder
+                                        ? { isOpen: true, folderId: item.id, folderName: item.name }
+                                        : { isOpen: true, fileId: item.id, fileName: item.name }
+                                );
                                 setContextMenu(null);
                             }}
                             className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
@@ -1109,17 +1305,13 @@ function SharedWithMeContent() {
 
                         <button
                             type="button"
-                            onClick={() => {
-                                toast('Thêm lối tắt vào Drive của tôi', { icon: '📁' });
-                                setContextMenu(null);
-                            }}
+                            onClick={() => handleCopyLink(contextMenu.item)}
                             className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                         >
                             <div className="flex items-center gap-2.5">
-                                <FolderInput className="w-4 h-4 text-gray-500" />
-                                <span>Sắp xếp</span>
+                                <Link2 className="w-4 h-4 text-gray-500" />
+                                <span>Sao chép đường liên kết</span>
                             </div>
-                            <ChevronRight className="w-3.5 h-3.5 text-gray-400" />
                         </button>
 
                         <button
@@ -1161,6 +1353,18 @@ function SharedWithMeContent() {
                         </button>
                     </div>
                 </div>
+            )}
+
+            {shareTarget.isOpen && (
+                <ShareModal
+                    isOpen={shareTarget.isOpen}
+                    onClose={() => setShareTarget({ isOpen: false })}
+                    folderId={shareTarget.folderId}
+                    folderName={shareTarget.folderName}
+                    fileId={shareTarget.fileId}
+                    fileName={shareTarget.fileName}
+                    onSuccess={() => loadSharedData()}
+                />
             )}
         </div>
     );

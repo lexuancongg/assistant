@@ -1,3 +1,8 @@
 package com.xuancong.student_management.dto.user;
 
-public record UserStatusUpdateRequest(String status) {}
+import jakarta.validation.constraints.NotBlank;
+
+public record UserStatusUpdateRequest(
+        @NotBlank(message = "Trạng thái không được để trống")
+        String status
+) {}

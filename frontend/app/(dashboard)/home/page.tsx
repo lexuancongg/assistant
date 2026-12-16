@@ -1,10 +1,8 @@
 'use client';
 
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-    Search,
     Activity,
     ChevronDown,
     ChevronRight,
@@ -22,59 +20,40 @@ import {
     Archive,
     Image as ImageIcon,
     Headphones,
-    Palette,
-    Globe,
-    CornerUpRight,
     Sparkles,
-    Bot,
-    ClipboardList,
     Users,
-    HardDrive,
-    Clock,
     MoreVertical,
     ExternalLink,
-    Share2,
     Download,
     Trash2,
     X,
-    Filter,
-    Upload,
-    Calendar,
     RefreshCw,
     Edit3,
     UserPlus,
     Link2,
     Copy,
     FolderInput,
-    Eye,
     Star,
-    ThumbsDown,
-    Radio,
-    CloudOff,
-    Mic,
     Shield,
     History,
     Building2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
-import fileManagementService, { FileItemDto, FileVersionDto, FilePermissionDto } from '@/services/files/fileManagementService';
+import fileManagementService, { FileItemDto, FilePermissionDto } from '@/services/files/fileManagementService';
 import forderService from '@/services/forder/forderService';
 import activityService, { ActivityLogDto } from '@/services/activity/activityService';
-import userService, { UserDto } from '@/services/user/userService';
-import { UploadFileModal } from '@/components/files/FileModals';
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import OnlyOfficeEditorModal from '@/components/files/OnlyOfficeEditorModal';
 import FileExtractionModal from '@/components/files/FileExtractionModal';
 import { BrainCircuit } from 'lucide-react';
-import FileContextMenu from '@/components/files/FileContextMenu';
 import VersionManagementModal from '@/components/files/VersionManagementModal';
 import FolderActionMenu from '@/components/files/FolderActionMenu';
 import UserAvatar from '@/components/common/UserAvatar';
 import ShareModal from '@/components/files/permissions/ShareModal';
 import FileActivityDrawerTab from '@/components/files/FileActivityDrawerTab';
-import apiClient, { normalizeUrl } from '@/utils/api/apiClientFixed';
-import { recordFileOpened, getFileLastOpened } from '@/utils/fileOpenedTracker';
+import { normalizeUrl } from '@/utils/api/apiClientFixed';
+import { recordFileOpened, getFileLastOpened, syncOpenedFiles } from '@/utils/fileOpenedTracker';
 
 // Visual configuration helper for file types
 function getFileTypeConfig(extOrType: string) {
@@ -274,32 +253,20 @@ export default function HomePage() {
     }, []);
     const [folders, setFolders] = useState<any[]>([]);
     const [activityLogs, setActivityLogs] = useState<ActivityLogDto[]>([]);
-    const [collaborators, setCollaborators] = useState<UserDto[]>([]);
     const [loading, setLoading] = useState(true);
-    const [visibleCount, setVisibleCount] = useState(10);
 
     // View & Collapse controls
     const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
     const [foldersCollapsed, setFoldersCollapsed] = useState(false);
     const [filesCollapsed, setFilesCollapsed] = useState(false);
     const [showInfoPanel, setShowInfoPanel] = useState(false);
-    const [activeDetailFile, setActiveDetailFile] = useState<UnifiedSuggestedFile | null>(null);
+    const [activeDetailFileId, setActiveDetailFileId] = useState<string | null>(null);
+    const [activeDetailFolder, setActiveDetailFolder] = useState<any | null>(null);
     const [detailActiveTab, setDetailActiveTab] = useState<'details' | 'activity'>('details');
     const [detailPermissions, setDetailPermissions] = useState<FilePermissionDto[]>([]);
-
-    // Search & Filter controls
-    const [searchTerm, setSearchTerm] = useState('');
-    const [filterType, setFilterType] = useState<string>('all');
-    const [filterPeople, setFilterPeople] = useState<string>('all');
-    const [filterModified, setFilterModified] = useState<string>('all');
-    const [filterLocation, setFilterLocation] = useState<string>('all');
-
-    // Dropdown toggles
-    const [activeDropdown, setActiveDropdown] = useState<'type' | 'people' | 'modified' | 'location' | null>(null);
-    const [activeActionMenuId, setActiveActionMenuId] = useState<string | number | null>(null);
+    const [folderDetailPermissions, setFolderDetailPermissions] = useState<any[]>([]);
 
     // Modals
-    const [showUploadModal, setShowUploadModal] = useState(false);
     const [shareTarget, setShareTarget] = useState<{
         isOpen: boolean;
         fileId?: number | string;
@@ -357,6 +324,14 @@ export default function HomePage() {
     } | null>(null);
     const renameToastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
+    const dismissRenameToast = () => {
+        if (renameToastTimerRef.current) {
+            clearTimeout(renameToastTimerRef.current);
+            renameToastTimerRef.current = null;
+        }
+        setRenameToast(null);
+    };
+
     const triggerRenameToast = (info: { id: string | number; type: 'folder' | 'file'; oldName: string; newName: string }) => {
         if (renameToastTimerRef.current) {
             clearTimeout(renameToastTimerRef.current);
@@ -364,31 +339,34 @@ export default function HomePage() {
         setRenameToast(info);
         renameToastTimerRef.current = setTimeout(() => {
             setRenameToast(null);
+            renameToastTimerRef.current = null;
         }, 8000);
     };
 
     const handleUndoRename = async () => {
         if (!renameToast) return;
-        const { id, type, oldName } = renameToast;
-        setRenameToast(null);
+        const { id, type, oldName, newName } = renameToast;
+        dismissRenameToast();
 
         if (type === 'folder') {
-            const revertFolderTree = (items: any[]): any[] => {
+            const updateFolderTree = (items: any[], targetName: string): any[] => {
                 return items.map((item) => {
                     if (item.id === id) {
-                        return { ...item, name: oldName };
+                        return { ...item, name: targetName };
                     }
                     if (item.subForders && item.subForders.length > 0) {
-                        return { ...item, subForders: revertFolderTree(item.subForders) };
+                        return { ...item, subForders: updateFolderTree(item.subForders, targetName) };
                     }
                     return item;
                 });
             };
-            setFolders((prev) => revertFolderTree(prev));
+            setFolders((prev) => updateFolderTree(prev, oldName));
             try {
                 await forderService.renameFolder(id, oldName);
-            } catch (e) {
+            } catch (e: any) {
                 console.error('Failed to undo rename folder:', e);
+                setFolders((prev) => updateFolderTree(prev, newName));
+                toast.error('Không thể hoàn tác đổi tên thư mục');
             }
         } else {
             setFiles((prev) =>
@@ -396,14 +374,22 @@ export default function HomePage() {
             );
             try {
                 await fileManagementService.renameFile(id, oldName);
-            } catch (e) {
+            } catch (e: any) {
                 console.error('Failed to undo rename file:', e);
+                setFiles((prev) =>
+                    prev.map((f) => (f.id.toString() === id.toString() ? { ...f, name: newName } : f))
+                );
+                toast.error('Không thể hoàn tác đổi tên tệp');
             }
         }
     };
 
     // Current user
-    const [currentUser, setCurrentUser] = useState({ name: 'Lê Xuân Công', email: 'admin@enterprise.ai', role: 'ADMIN' });
+    const [currentUser, setCurrentUser] = useState<{ id?: string; name: string; email: string; role: string }>({
+        name: 'Người dùng',
+        email: '',
+        role: 'USER',
+    });
 
     useEffect(() => {
         if (typeof window !== 'undefined') {
@@ -413,19 +399,20 @@ export default function HomePage() {
                     const parsed = JSON.parse(stored);
                     if (parsed.name || parsed.username || parsed.email) {
                         setCurrentUser({
-                            name: parsed.name || parsed.username || 'Lê Xuân Công',
-                            email: parsed.email || 'admin@enterprise.ai',
-                            role: parsed.role || (Array.isArray(parsed.roles) ? parsed.roles[0] : '') || 'ADMIN',
+                            id: parsed.id ? String(parsed.id) : undefined,
+                            name: parsed.name || parsed.username || 'Người dùng',
+                            email: parsed.email || '',
+                            role: parsed.role || (Array.isArray(parsed.roles) ? parsed.roles[0] : '') || 'USER',
                         });
                     }
                 } catch (e) {}
             } else {
-                const authUser = window.localStorage.getItem('authUsername');
+                const authUser = window.localStorage.getItem('authUsername') || window.sessionStorage.getItem('authUsername');
                 if (authUser) {
                     setCurrentUser({
                         name: authUser,
-                        email: 'admin@enterprise.ai',
-                        role: 'ADMIN',
+                        email: '',
+                        role: 'USER',
                     });
                 }
             }
@@ -443,23 +430,11 @@ export default function HomePage() {
                 console.error('Failed to load starred files from localStorage:', e);
             }
         }
+        return () => {
+            if (renameToastTimerRef.current) clearTimeout(renameToastTimerRef.current);
+            if (moveToastTimerRef.current) clearTimeout(moveToastTimerRef.current);
+        };
     }, []);
-
-    // Filter out current user from collaborators list (current user is represented as 'me')
-    const displayCollaborators = useMemo(() => {
-        return collaborators.filter((user) => {
-            const uName = (user.name || '').toLowerCase().trim();
-            const curName = (currentUser.name || '').toLowerCase().trim();
-            const uEmail = (user.email || '').toLowerCase().trim();
-            const curEmail = (currentUser.email || '').toLowerCase().trim();
-            return (
-                uName !== curName &&
-                uEmail !== curEmail &&
-                !uName.includes('lê xuân công') &&
-                !uName.includes('admin')
-            );
-        });
-    }, [collaborators, currentUser]);
 
     // Close dropdowns & context menu on outside click or scroll
     useEffect(() => {
@@ -478,12 +453,6 @@ export default function HomePage() {
             setFolderContextMenu(null);
             setShowOpenWithSubmenu(false);
             setShowFileInfoSubmenu(false);
-            if (!target.closest('.dropdown-container')) {
-                setActiveDropdown(null);
-            }
-            if (!target.closest('.action-menu-container')) {
-                setActiveActionMenuId(null);
-            }
         };
         const handleScroll = () => {
             setContextMenu(null);
@@ -502,18 +471,20 @@ export default function HomePage() {
         const shouldShowLoading = showLoading === false ? false : true;
         if (shouldShowLoading) setLoading(true);
         try {
-            const [filesData, treeData, logsData, usersData, dbStarredIds] = await Promise.all([
+            const [filesData, treeData, logsData, dbStarredIds, openedMap] = await Promise.all([
                 fileManagementService.getActiveFiles().catch(() => []),
                 forderService.getFolderTree().catch(() => []),
                 activityService.getActivityLogs().catch(() => []),
-                userService.getUsers().catch(() => []),
                 fileManagementService.getStarredFileIds().catch(() => []),
+                fileManagementService.getOpenedFilesMap().catch(() => null),
             ]);
 
+            if (openedMap) {
+                syncOpenedFiles(openedMap);
+            }
             setFiles(filesData);
             setFolders(treeData);
             setActivityLogs(logsData);
-            setCollaborators(usersData);
             if (Array.isArray(dbStarredIds)) {
                 setStarredFileIds(dbStarredIds.map(String));
                 try {
@@ -527,16 +498,6 @@ export default function HomePage() {
         }
     };
 
-    // Admin permission check
-    const isAdmin = useMemo(() => {
-        return Boolean(
-            currentUser?.role?.toUpperCase() === 'ADMIN' ||
-            currentUser?.role?.toUpperCase() === 'ROLE_ADMIN' ||
-            currentUser?.email?.toLowerCase().includes('admin') ||
-            currentUser?.name?.toLowerCase().includes('admin')
-        );
-    }, [currentUser]);
-
     // Drag over suggested folder state
     const [dragOverSuggestedFolderId, setDragOverSuggestedFolderId] = useState<string | number | null>(null);
 
@@ -549,6 +510,14 @@ export default function HomePage() {
     } | null>(null);
     const moveToastTimerRef = useRef<NodeJS.Timeout | null>(null);
 
+    const dismissMoveToast = () => {
+        if (moveToastTimerRef.current) {
+            clearTimeout(moveToastTimerRef.current);
+            moveToastTimerRef.current = null;
+        }
+        setMoveToast(null);
+    };
+
     const triggerMoveToast = (info: {
         message: string;
         fileIds: (string | number)[];
@@ -560,13 +529,14 @@ export default function HomePage() {
         setMoveToast(info);
         moveToastTimerRef.current = setTimeout(() => {
             setMoveToast(null);
+            moveToastTimerRef.current = null;
         }, 8000);
     };
 
     const handleUndoMove = async () => {
         if (!moveToast) return;
         const { fileIds, oldFolderId } = moveToast;
-        setMoveToast(null);
+        dismissMoveToast();
         try {
             if (fileIds.length > 1) {
                 await fileManagementService.moveFilesBatch(fileIds, oldFolderId);
@@ -655,7 +625,6 @@ export default function HomePage() {
                 })
             );
             window.dispatchEvent(new CustomEvent('folder_tree_updated'));
-            fetchHomeData(false);
         } catch (err: any) {
             console.error('Failed to move file:', err);
             let msg = 'Không thể di chuyển tệp. Vui lòng kiểm tra quyền của bạn!';
@@ -694,45 +663,24 @@ export default function HomePage() {
         };
     }, []);
 
-    // Flatten folders into suggested folder chips
-    const suggestedFolders = useMemo(() => {
-        const list: any[] = [];
-        const traverse = (items: any[], parentName?: string) => {
-            if (!Array.isArray(items)) return;
-            for (const item of items) {
-                list.push({
-                    id: item.id,
-                    name: item.name,
-                    subtext: parentName ? `trong ${parentName}` : item.shared ? 'trong Được chia sẻ với tôi' : 'trong Drive của tôi',
-                });
-                if (item.subForders && item.subForders.length > 0) {
-                    traverse(item.subForders, item.name);
-                }
-            }
-        };
-        traverse(folders);
-        return list.slice(0, 12);
-    }, [folders]);
+    // Helper to determine if a given name / email / username matches the logged in user
+    const isCurrentUser = (val?: string | null): boolean => {
+        if (!val) return false;
+        const clean = val.trim().toLowerCase();
+        if (!clean) return false;
+        if (clean === 'me' || clean === 'tôi') return true;
 
-    // Distinct department folder names for the location filter
-    const departmentFolderNames = useMemo(() => {
-        const names = new Set<string>();
-        const extract = (items: any[]) => {
-            if (!Array.isArray(items)) return;
-            for (const item of items) {
-                if (item.name) names.add(item.name);
-                if (item.subForders && item.subForders.length > 0) {
-                    extract(item.subForders);
-                }
-            }
-        };
-        extract(folders);
-        files.forEach((f) => {
-            if (f.folderName) names.add(f.folderName);
-            if (f.ownerDepartmentName) names.add(f.ownerDepartmentName);
-        });
-        return Array.from(names).sort();
-    }, [folders, files]);
+        if (currentUser.id && clean === currentUser.id) return true;
+        if (currentUser.email && clean === currentUser.email.toLowerCase().trim()) return true;
+        if (currentUser.name && clean === currentUser.name.toLowerCase().trim()) return true;
+
+        const removeAccents = (str: string) =>
+            str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+
+        const cleanNoAccents = removeAccents(clean).replace(/\s+/g, '');
+        const currentNameNoAccents = currentUser.name ? removeAccents(currentUser.name.toLowerCase()).replace(/\s+/g, '') : '';
+        return Boolean(currentNameNoAccents && cleanNoAccents === currentNameNoAccents);
+    };
 
     // Map folder id to folder name for quick lookup of parent folder
     const folderIdToNameMap = useMemo(() => {
@@ -753,51 +701,37 @@ export default function HomePage() {
         return map;
     }, [folders]);
 
-    // Helper to determine if a given name / email / username matches the logged in user
-    const isCurrentUser = (val?: string | null): boolean => {
-        if (!val) return false;
-        const clean = val.trim().toLowerCase();
-        if (!clean) return false;
-        if (clean === 'me' || clean === 'tôi') return true;
-
-        if (currentUser?.email && clean === currentUser.email.toLowerCase().trim()) return true;
-        if (currentUser?.name && clean === currentUser.name.toLowerCase().trim()) return true;
-
-        if (typeof window !== 'undefined') {
-            const authUser = window.localStorage.getItem('authUsername');
-            if (authUser && clean === authUser.toLowerCase().trim()) return true;
-
-            const stored = window.localStorage.getItem('user');
-            if (stored) {
-                try {
-                    const parsed = JSON.parse(stored);
-                    if (parsed.username && clean === parsed.username.toLowerCase().trim()) return true;
-                    if (parsed.name && clean === parsed.name.toLowerCase().trim()) return true;
-                    if (parsed.email && clean === parsed.email.toLowerCase().trim()) return true;
-                    if (parsed.id && String(parsed.id) === clean) return true;
-                } catch (e) {}
+    const activityByFileMap = useMemo(() => {
+        const byId = new Map<string, ActivityLogDto>();
+        const byName = new Map<string, ActivityLogDto>();
+        for (const log of activityLogs) {
+            if (log.fileId != null && !byId.has(log.fileId.toString())) {
+                byId.set(log.fileId.toString(), log);
+            }
+            if (log.targetName && !byName.has(log.targetName)) {
+                byName.set(log.targetName, log);
             }
         }
+        return { byId, byName };
+    }, [activityLogs]);
 
-        const removeAccents = (str: string) =>
-            str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
-
-        const cleanNoAccents = removeAccents(clean).replace(/\s+/g, '');
-        const currentNameNoAccents = currentUser?.name ? removeAccents(currentUser.name.toLowerCase()).replace(/\s+/g, '') : '';
-        if (currentNameNoAccents && cleanNoAccents === currentNameNoAccents) return true;
-
-        if (cleanNoAccents === 'lexuancong' || clean === 'lexuancong' || clean === 'admin') return true;
-
-        return false;
-    };
+    const selectedFileIdSet = useMemo(
+        () => new Set(selectedFileIds.map((id) => id.toString())),
+        [selectedFileIds]
+    );
+    const starredFileIdSet = useMemo(
+        () => new Set(starredFileIds),
+        [starredFileIds]
+    );
 
     // Build unified suggested files list
     const unifiedSuggestedFiles: UnifiedSuggestedFile[] = useMemo(() => {
-        return files.map((file) => {
-            const ext = (file.name.split('.').pop() || file.fileType || '').toLowerCase();
-            const matchingLog = activityLogs.find(
-                (l) => l.targetName === file.name || (file.id && l.fileId?.toString() === file.id.toString())
-            );
+        const mapped = files.map((file) => {
+            const safeName = file.name || '';
+            const ext = ((safeName.includes('.') ? safeName.split('.').pop() : file.fileType) || '').toLowerCase();
+            const matchingLog =
+                activityByFileMap.byId.get(file.id.toString()) ||
+                (safeName ? activityByFileMap.byName.get(safeName) : undefined);
 
             // Determine Owner & isMe
             const isMe = Boolean(
@@ -888,153 +822,197 @@ export default function HomePage() {
                 visibility: file.visibility,
                 aiIndexed: file.aiIndexed,
                 description: (file as any).description,
+                _priority: (openedTime ? 3 : 0) + (isMe ? 2 : 0) + (starredFileIdSet.has(file.id.toString()) ? 1 : 0),
             };
         });
-    }, [files, activityLogs, currentUser, folderIdToNameMap, openedHistoryVersion]);
 
-    // Filter files based on search & filter pills
-    const filteredFiles = useMemo(() => {
-        return unifiedSuggestedFiles.filter((item) => {
-            // Search term
-            if (searchTerm.trim()) {
-                const term = searchTerm.toLowerCase();
-                const matchName = item.name.toLowerCase().includes(term);
-                const matchOwner = item.owner.toLowerCase().includes(term);
-                const matchLocation = item.location.toLowerCase().includes(term);
-                const matchDept = item.department.toLowerCase().includes(term);
-                if (!matchName && !matchOwner && !matchLocation && !matchDept) return false;
+        mapped.sort((a, b) => {
+            if (b._priority !== a._priority) return b._priority - a._priority;
+            return b.rawDate - a.rawDate;
+        });
+
+        return mapped;
+    }, [files, activityLogs, currentUser, folderIdToNameMap, openedHistoryVersion, starredFileIdSet]);
+
+    // Rank suggested folders by recent file activity, ownership, and direct file presence
+    const suggestedFolders = useMemo(() => {
+        const folderActivityMap = new Map<string, { maxPriority: number; latestRawDate: number; fileCount: number }>();
+        for (const f of unifiedSuggestedFiles as Array<UnifiedSuggestedFile & { _priority?: number }>) {
+            if (f.folderId == null) continue;
+            const fid = String(f.folderId);
+            const p = f._priority ?? 0;
+            const prev = folderActivityMap.get(fid);
+            if (!prev) {
+                folderActivityMap.set(fid, { maxPriority: p, latestRawDate: f.rawDate || 0, fileCount: 1 });
+            } else {
+                prev.maxPriority = Math.max(prev.maxPriority, p);
+                prev.latestRawDate = Math.max(prev.latestRawDate, f.rawDate || 0);
+                prev.fileCount += 1;
             }
+        }
 
-            // Filter Type
-            if (filterType !== 'all') {
-                const ext = item.fileType.toLowerCase();
-                if (filterType === 'docs' && !['docx', 'doc', 'txt', 'rtf'].includes(ext)) return false;
-                if (filterType === 'sheets' && !['xlsx', 'xls', 'csv'].includes(ext)) return false;
-                if (filterType === 'slides' && !['pptx', 'ppt'].includes(ext)) return false;
-                if (filterType === 'pdf' && ext !== 'pdf') return false;
-                if (filterType === 'images' && !['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'].includes(ext)) return false;
-                if (filterType === 'videos' && !['mp4', 'mov', 'avi', 'mkv', 'webm'].includes(ext)) return false;
-                if (filterType === 'archive' && !['zip', 'rar', '7z'].includes(ext)) return false;
-                if (filterType === 'audio' && !['mp3', 'wav'].includes(ext)) return false;
-                if (filterType === 'markdown' && !['md', 'markdown'].includes(ext)) return false;
-            }
+        const list: any[] = [];
+        const traverse = (items: any[], parentName?: string) => {
+            if (!Array.isArray(items)) return;
+            for (const item of items) {
+                const hasPersonalOwner = Boolean(item.ownerId != null || item.ownerName || item.ownerEmail);
+                const isFolderOwner = Boolean(
+                    hasPersonalOwner && (
+                        (currentUser.id && item.ownerId != null && String(item.ownerId) === currentUser.id) ||
+                        isCurrentUser(item.ownerEmail) ||
+                        isCurrentUser(item.ownerName)
+                    )
+                );
+                const activity = folderActivityMap.get(String(item.id));
+                const hasFiles = Boolean(activity && activity.fileCount > 0);
+                const score = (hasFiles ? 10 : 0) + (activity?.maxPriority ?? 0) + (isFolderOwner ? 1 : 0);
 
-            // Filter People
-            if (filterPeople !== 'all') {
-                if (filterPeople === 'me' && !item.isMe) return false;
-                if (filterPeople !== 'me' && item.owner.toLowerCase() !== filterPeople.toLowerCase()) return false;
-            }
-
-            // Filter Location (Department folders or Shared with me)
-            if (filterLocation !== 'all') {
-                if (filterLocation === 'shared') {
-                    if (!item.isSharedWithMe && item.locationType !== 'shared') return false;
-                } else {
-                    const matchDept = item.department?.toLowerCase() === filterLocation.toLowerCase();
-                    const matchLoc = item.location.toLowerCase() === filterLocation.toLowerCase();
-                    if (!matchDept && !matchLoc) return false;
+                list.push({
+                    id: item.id,
+                    name: item.name,
+                    ownerId: item.ownerId,
+                    ownerName: item.ownerName,
+                    ownerEmail: item.ownerEmail,
+                    createdAt: item.createdAt,
+                    canUpload: Boolean(item.canUpload),
+                    canManageOwner: Boolean(item.canManageOwner),
+                    subtext: parentName
+                        ? `trong ${parentName}`
+                        : !hasPersonalOwner
+                            ? 'Thư mục bộ phận'
+                            : isFolderOwner
+                                ? 'trong Drive của tôi'
+                                : 'trong Được chia sẻ với tôi',
+                    _score: score,
+                    _latestRawDate: activity?.latestRawDate ?? 0,
+                    _fileCount: activity?.fileCount ?? 0,
+                });
+                if (item.subForders && item.subForders.length > 0) {
+                    traverse(item.subForders, item.name);
                 }
             }
+        };
+        traverse(folders);
 
-            // Filter Modified
-            if (filterModified !== 'all') {
-                const now = Date.now();
-                const diffDays = (now - item.rawDate) / (1000 * 60 * 60 * 24);
-                if (filterModified === 'today' && diffDays > 1) return false;
-                if (filterModified === '7d' && diffDays > 7) return false;
-                if (filterModified === '30d' && diffDays > 30) return false;
-            }
-
-            return true;
+        list.sort((a, b) => {
+            if (b._score !== a._score) return b._score - a._score;
+            if (b._latestRawDate !== a._latestRawDate) return b._latestRawDate - a._latestRawDate;
+            return b._fileCount - a._fileCount;
         });
-    }, [unifiedSuggestedFiles, searchTerm, filterType, filterPeople, filterLocation, filterModified]);
+
+        return list.slice(0, 12);
+    }, [folders, currentUser, unifiedSuggestedFiles]);
+
+    // Cap suggested list to top 15
+    const filteredFiles = useMemo(() => unifiedSuggestedFiles.slice(0, 15), [unifiedSuggestedFiles]);
 
     const effectiveDetailFile = useMemo(() => {
-        if (activeDetailFile) return activeDetailFile;
+        if (activeDetailFileId) {
+            const found = filteredFiles.find((f) => f.id.toString() === activeDetailFileId);
+            if (found) return found;
+        }
         if (selectedFileIds.length > 0) {
             return filteredFiles.find((f) => f.id.toString() === selectedFileIds[0].toString()) || null;
         }
         return filteredFiles[0] || null;
-    }, [activeDetailFile, selectedFileIds, filteredFiles]);
+    }, [activeDetailFileId, selectedFileIds, filteredFiles]);
 
-    // Load real permissions from DB for the selected file in info panel
+    // Load real permissions from DB only when the info panel is open
     useEffect(() => {
-        if (!effectiveDetailFile?.id) {
+        if (!showInfoPanel) {
             setDetailPermissions([]);
+            setFolderDetailPermissions([]);
             return;
         }
         let isCancelled = false;
-        fileManagementService.getFilePermissions(effectiveDetailFile.id)
-            .then((perms) => {
-                if (!isCancelled) setDetailPermissions(perms || []);
-            })
-            .catch(() => {
-                if (!isCancelled) setDetailPermissions([]);
-            });
+        if (activeDetailFolder?.id) {
+            forderService.getFolderPermissions(activeDetailFolder.id)
+                .then((perms) => {
+                    if (!isCancelled) setFolderDetailPermissions(perms || []);
+                })
+                .catch(() => {
+                    if (!isCancelled) setFolderDetailPermissions([]);
+                });
+            setDetailPermissions([]);
+        } else if (effectiveDetailFile?.id) {
+            fileManagementService.getFilePermissions(effectiveDetailFile.id)
+                .then((perms) => {
+                    if (!isCancelled) setDetailPermissions(perms || []);
+                })
+                .catch(() => {
+                    if (!isCancelled) setDetailPermissions([]);
+                });
+            setFolderDetailPermissions([]);
+        }
         return () => {
             isCancelled = true;
         };
-    }, [effectiveDetailFile?.id]);
+    }, [showInfoPanel, activeDetailFolder?.id, effectiveDetailFile?.id]);
 
-    const activeFilterCount = [
-        filterType !== 'all',
-        filterPeople !== 'all',
-        filterModified !== 'all',
-        filterLocation !== 'all',
-    ].filter(Boolean).length;
-
-    const clearAllFilters = () => {
-        setFilterType('all');
-        setFilterPeople('all');
-        setFilterModified('all');
-        setFilterLocation('all');
-        setSearchTerm('');
-    };
-
-    // Starred files toggle (silent toggle, no toast, persists in DB and localStorage)
+    // Starred files toggle (optimistic update with rollback on API failure)
     const handleToggleStar = async (fileId: string | number, e?: React.MouseEvent) => {
         if (e) {
             e.preventDefault();
             e.stopPropagation();
         }
         const idStr = fileId.toString();
-        // Optimistic update: 0ms response in UI
-        setStarredFileIds((prev) => {
-            const isCurrentlyStarred = prev.includes(idStr);
-            const next = isCurrentlyStarred ? prev.filter((id) => id !== idStr) : [...prev, idStr];
+        const wasStarred = starredFileIdSet.has(idStr);
+        const persistStarIds = (ids: string[]) => {
             if (typeof window !== 'undefined') {
                 try {
-                    window.localStorage.setItem('starred_file_ids', JSON.stringify(next));
+                    window.localStorage.setItem('starred_file_ids', JSON.stringify(ids));
                 } catch (err) {
                     console.error('Failed to save starred files to localStorage:', err);
                 }
             }
+        };
+
+        setStarredFileIds((prev) => {
+            const next = prev.includes(idStr) ? prev.filter((id) => id !== idStr) : [...prev, idStr];
+            persistStarIds(next);
             return next;
         });
 
-        // Persist directly to PostgreSQL database via backend API
         try {
             await fileManagementService.toggleStar(fileId);
         } catch (err) {
             console.warn('[handleToggleStar] Failed to persist star to database:', err);
+            setStarredFileIds((prev) => {
+                const reverted = wasStarred
+                    ? (prev.includes(idStr) ? prev : [...prev, idStr])
+                    : prev.filter((id) => id !== idStr);
+                persistStarIds(reverted);
+                return reverted;
+            });
+            toast.error('Không thể cập nhật trạng thái gắn sao');
         }
     };
 
-    // Keyboard shortcuts: Escape to deselect, Delete to delete selected, Ctrl+Alt+E to rename
+    // Keyboard shortcuts: Escape to close modal/deselect, Delete to delete selected, Ctrl+Alt+E to rename
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
+                if (renamingFile) { setRenamingFile(null); return; }
+                if (renamingFolder) { setRenamingFolder(null); return; }
+                if (deleteModal && !isDeletingItem) { setDeleteModal(null); return; }
+                if (versionModalFile) { setVersionModalFile(null); return; }
+                if (onlyOfficeModalFile) { setOnlyOfficeModalFile(null); return; }
+                if (extractModalFile) { setExtractModalFile(null); return; }
                 setSelectedFileIds([]);
                 setContextMenu(null);
                 setFolderContextMenu(null);
+                return;
             }
+
+            const activeEl = document.activeElement as HTMLElement | null;
+            const tag = (activeEl?.tagName || '').toLowerCase();
+            const isTyping = tag === 'input' || tag === 'textarea' || Boolean(activeEl?.isContentEditable);
+            if (isTyping) return;
+
             if (e.key === 'Delete' || (e.ctrlKey && e.key === 'Backspace')) {
-                const tag = (document.activeElement?.tagName || '').toLowerCase();
-                if (tag !== 'input' && tag !== 'textarea') {
-                    if (selectedFileIds.length > 0) {
-                        e.preventDefault();
-                        handleRequestDeleteFiles();
-                    }
+                if (selectedFileIds.length > 0) {
+                    e.preventDefault();
+                    handleRequestDeleteFiles();
                 }
             }
             if (e.ctrlKey && e.altKey && (e.key === 'e' || e.key === 'E')) {
@@ -1049,16 +1027,14 @@ export default function HomePage() {
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [selectedFileIds, filteredFiles]);
+    }, [selectedFileIds, filteredFiles, renamingFile, renamingFolder, deleteModal, isDeletingItem, versionModalFile, onlyOfficeModalFile, extractModalFile]);
 
     // Handle single or multi row selection (Ctrl, Shift, Normal click)
     const handleFileRowClick = (fileId: string | number, e: React.MouseEvent) => {
         setFolderContextMenu(null);
+        setActiveDetailFolder(null);
         const idStr = fileId.toString();
-        const clickedFile = filteredFiles.find((f) => f.id.toString() === idStr);
-        if (clickedFile) {
-            setActiveDetailFile(clickedFile);
-        }
+        setActiveDetailFileId(idStr);
         if (e.ctrlKey || e.metaKey) {
             setSelectedFileIds((prev) =>
                 prev.includes(idStr) ? prev.filter((id) => id !== idStr) : [...prev, idStr]
@@ -1086,7 +1062,8 @@ export default function HomePage() {
     const handleContextMenu = (file: UnifiedSuggestedFile, e: React.MouseEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        setActiveDetailFile(file);
+        setActiveDetailFolder(null);
+        setActiveDetailFileId(file.id.toString());
         setFolderContextMenu(null);
         const idStr = file.id.toString();
         if (!selectedFileIds.includes(idStr)) {
@@ -1098,10 +1075,12 @@ export default function HomePage() {
         if (contextMenu && contextMenu.file.id === file.id) {
             setContextMenu(null);
             setShowOpenWithSubmenu(false);
+            setShowFileInfoSubmenu(false);
             return;
         }
 
         setShowOpenWithSubmenu(false);
+        setShowFileInfoSubmenu(false);
         const menuWidth = 280;
         const menuHeight = 440;
         const targetEl = e.currentTarget as HTMLElement;
@@ -1182,14 +1161,21 @@ export default function HomePage() {
         setFolderContextMenu({ x, y, folder });
     };
 
-    const handleDownloadFolder = (folder: any) => {
-        toast.success(`Đang chuẩn bị nén và tải xuống thư mục "${folder.name}"...`);
+    const handleDownloadFolder = async (folder: any) => {
         setFolderContextMenu(null);
+        const toastId = `dl-folder-${folder.id}`;
+        toast.loading(`Đang nén và tải xuống thư mục "${folder.name}"...`, { id: toastId });
+        try {
+            await forderService.downloadFolder(folder.id, folder.name);
+            toast.success(`Đã tải xuống "${folder.name}.zip"`, { id: toastId });
+        } catch (err: any) {
+            toast.error('Lỗi khi tải xuống thư mục: ' + (err?.message || 'Vui lòng thử lại'), { id: toastId });
+        }
     };
 
     const handleStartRenameFolder = (folder: any) => {
         setRenamingFolder(folder);
-        setRenameFolderName(folder.name);
+        setRenameFolderName(folder.name || '');
         setFolderContextMenu(null);
     };
 
@@ -1201,9 +1187,10 @@ export default function HomePage() {
         }
 
         const folderId = renamingFolder.id;
-        const oldName = renamingFolder.name;
+        const oldName = renamingFolder.name || '';
         const newName = renameFolderName.trim();
 
+        setIsRenamingFolder(true);
         // 1. Close modal immediately (no delay)
         setRenamingFolder(null);
 
@@ -1220,6 +1207,9 @@ export default function HomePage() {
             });
         };
         setFolders((prev) => updateTree(prev, newName));
+        setActiveDetailFolder((prev: any) =>
+            prev && String(prev.id) === String(folderId) ? { ...prev, name: newName } : prev
+        );
 
         // 3. Show Google Drive style dark snackbar toast: Đã đổi tên “...” thành “...”
         triggerRenameToast({
@@ -1233,8 +1223,11 @@ export default function HomePage() {
         try {
             await forderService.renameFolder(folderId, newName);
         } catch (err: any) {
+            dismissRenameToast();
             toast.error('Lỗi khi đổi tên thư mục: ' + (err?.message || err));
             setFolders((prev) => updateTree(prev, oldName));
+        } finally {
+            setIsRenamingFolder(false);
         }
     };
 
@@ -1244,7 +1237,7 @@ export default function HomePage() {
         setDeleteModal({
             type: 'files',
             title: 'Chuyển vào thùng rác?',
-            message: `Bạn có chắc chắn muốn chuyển ${selectedFileIds.length} tệp đã chọn vào thùng rác không? Các mục trong thùng rác sẽ bị xóa vĩnh viễn sau 30 ngày.`,
+            message: `${selectedFileIds.length} tệp đã chọn sẽ được chuyển vào thùng rác.`,
             targetIds: [...selectedFileIds],
         });
         setContextMenu(null);
@@ -1255,7 +1248,7 @@ export default function HomePage() {
         setDeleteModal({
             type: 'folder',
             title: 'Chuyển vào thùng rác?',
-            message: `Bạn có chắc chắn muốn chuyển thư mục "${folder.name}" vào thùng rác không? Tất cả các tệp bên trong thư mục này cũng sẽ được chuyển vào thùng rác.`,
+            message: `Thư mục "${folder.name}" và các tệp bên trong sẽ được chuyển vào thùng rác.`,
             targetFolder: folder,
         });
         setFolderContextMenu(null);
@@ -1266,18 +1259,40 @@ export default function HomePage() {
         if (!deleteModal) return;
         setIsDeletingItem(true);
         if (deleteModal.type === 'files' && deleteModal.targetIds) {
-            const count = deleteModal.targetIds.length;
+            const targetIds = deleteModal.targetIds;
+            const succeededIds: (string | number)[] = [];
+            let lastError: any = null;
             try {
-                for (const id of deleteModal.targetIds) {
-                    await fileManagementService.softDelete(id);
+                for (const id of targetIds) {
+                    try {
+                        await fileManagementService.softDelete(id);
+                        succeededIds.push(id);
+                    } catch (err) {
+                        lastError = err;
+                    }
                 }
-                toast.success(`Đã chuyển ${count} tệp vào thùng rác thành công!`);
-                setSelectedFileIds([]);
-                setContextMenu(null);
-                setDeleteModal(null);
-                fetchHomeData();
-            } catch (err: any) {
-                toast.error('Lỗi khi xóa tệp: ' + (err?.message || err));
+                const succeededSet = new Set(succeededIds.map((id) => id.toString()));
+                if (activeDetailFileId && succeededSet.has(activeDetailFileId)) {
+                    setActiveDetailFileId(null);
+                }
+                if (succeededIds.length > 0) {
+                    setSelectedFileIds((prev) => prev.filter((id) => !succeededSet.has(id.toString())));
+                }
+                if (lastError) {
+                    const remaining = targetIds.filter((id) => !succeededSet.has(id.toString()));
+                    if (remaining.length > 0) {
+                        setDeleteModal({ ...deleteModal, targetIds: remaining });
+                    } else {
+                        setDeleteModal(null);
+                    }
+                    toast.error('Lỗi khi xóa một số tệp: ' + (lastError?.message || lastError));
+                    fetchHomeData(false);
+                } else {
+                    toast.success(`Đã chuyển ${targetIds.length} tệp vào thùng rác thành công!`);
+                    setContextMenu(null);
+                    setDeleteModal(null);
+                    fetchHomeData();
+                }
             } finally {
                 setIsDeletingItem(false);
             }
@@ -1286,6 +1301,10 @@ export default function HomePage() {
             try {
                 await forderService.deleteFolder(folder.id);
                 toast.success(`Đã chuyển thư mục "${folder.name}" vào thùng rác!`);
+                if (activeDetailFolder && String(activeDetailFolder.id) === String(folder.id)) {
+                    setActiveDetailFolder(null);
+                    setShowInfoPanel(false);
+                }
                 setFolderContextMenu(null);
                 setDeleteModal(null);
                 window.dispatchEvent(new CustomEvent('folder_tree_updated'));
@@ -1320,7 +1339,10 @@ export default function HomePage() {
             toast.loading('Đang tạo liên kết tải xuống...', { id: `dl-${fileId}` });
             const res = await fileManagementService.createDownloadToken(fileId);
             const fileName = res.fileName || fallbackName || 'downloaded_file';
-            const targetUrl = res.directUrl || normalizeUrl(res.downloadUrl);
+            const targetUrl = res.directUrl || (res.downloadUrl ? normalizeUrl(res.downloadUrl) : '');
+            if (!targetUrl) {
+                throw new Error('Không tìm thấy liên kết tải xuống');
+            }
 
             const a = document.createElement('a');
             a.href = targetUrl;
@@ -1375,9 +1397,10 @@ export default function HomePage() {
         }
 
         const fileId = renamingFile.id;
-        const oldName = renamingFile.name;
+        const oldName = renamingFile.name || '';
         const newName = renameName.trim();
 
+        setIsRenaming(true);
         // 1. Close modal immediately (no delay)
         setRenamingFile(null);
 
@@ -1398,28 +1421,40 @@ export default function HomePage() {
         try {
             await fileManagementService.renameFile(fileId, newName);
         } catch (err: any) {
+            dismissRenameToast();
             toast.error('Lỗi khi đổi tên: ' + (err?.message || err));
             setFiles((prev) =>
                 prev.map((f) => (f.id.toString() === fileId.toString() ? { ...f, name: oldName } : f))
             );
+        } finally {
+            setIsRenaming(false);
         }
     };
 
     // Copy link of selected
-    const handleCopyLinkSelected = () => {
+    const handleCopyLinkSelected = async () => {
         if (selectedFileIds.length === 0) return;
         const firstId = selectedFileIds[0];
         const link = `${window.location.origin}/files?fileId=${firstId}`;
-        navigator.clipboard.writeText(link);
-        toast.success(selectedFileIds.length > 1 ? `Đã sao chép liên kết tệp đầu tiên!` : 'Đã sao chép liên kết tệp!');
+        try {
+            if (!navigator.clipboard?.writeText) {
+                throw new Error('Clipboard API unavailable');
+            }
+            await navigator.clipboard.writeText(link);
+            toast.success(selectedFileIds.length > 1 ? `Đã sao chép liên kết tệp đầu tiên!` : 'Đã sao chép liên kết tệp!');
+        } catch {
+            toast.error('Không thể sao chép liên kết tự động');
+        }
         setContextMenu(null);
     };
 
-    // Share selected
-    const handleShareSelected = () => {
-        const target = selectedFileIds.length > 0
-            ? filteredFiles.find((f) => f.id.toString() === selectedFileIds[0].toString())
-            : effectiveDetailFile;
+    // Share selected (or an explicitly clicked row file)
+    const handleShareSelected = (overrideFile?: UnifiedSuggestedFile) => {
+        const target = overrideFile ?? (
+            selectedFileIds.length > 0
+                ? filteredFiles.find((f) => f.id.toString() === selectedFileIds[0].toString())
+                : effectiveDetailFile
+        );
         if (target) {
             setShareTarget({
                 isOpen: true,
@@ -1433,6 +1468,7 @@ export default function HomePage() {
     // Mở file trực tiếp (Google Docs Viewer cho Office/PDF hoặc tab mới cho Markdown/Text/Ảnh)
     const handleOpenInGoogleDocs = async (file: UnifiedSuggestedFile) => {
         recordFileOpened(file.id);
+        fileManagementService.markFileOpened(file.id).catch(() => {});
         try {
             const previewData = await fileManagementService.getPreviewUrl(file.id);
             const targetUrl = previewData?.url;
@@ -1472,6 +1508,7 @@ export default function HomePage() {
     // Xử lý Double Click: mở trực tiếp các định dạng xem trước được (Office, PDF, Markdown, Text, Hình ảnh)
     const handleFileDoubleClick = (file: UnifiedSuggestedFile) => {
         recordFileOpened(file.id);
+        fileManagementService.markFileOpened(file.id).catch(() => {});
         const ext = file.fileType?.toLowerCase() || '';
         const isPreviewable = ['doc', 'docx', 'odt', 'rtf', 'pdf', 'xlsx', 'xls', 'pptx', 'ppt', 'md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
         if (isPreviewable) {
@@ -1526,7 +1563,7 @@ export default function HomePage() {
                                 {/* Share */}
                                 <button
                                     type="button"
-                                    onClick={handleShareSelected}
+                                    onClick={() => handleShareSelected()}
                                     className="p-1.5 hover:bg-gray-200/80 dark:hover:bg-slate-700 rounded-full transition cursor-pointer"
                                     title="Chia sẻ"
                                 >
@@ -1849,11 +1886,13 @@ export default function HomePage() {
                                                             {/* 3. Chủ sở hữu Column */}
                                                             <td className="py-2 px-3 text-[#444746] dark:text-slate-400 font-normal">
                                                                 <div className="flex items-center gap-1.5 min-w-0">
-                                                                    <div
-                                                                        className={`w-4 h-4 rounded-full flex items-center justify-center font-medium text-[8px] shrink-0 ${avatarClass}`}
-                                                                    >
-                                                                        {file.ownerAvatar}
-                                                                    </div>
+                                                                    <UserAvatar
+                                                                        name={file.uploadedByName || file.owner}
+                                                                        email={file.uploadedByEmail}
+                                                                        avatarUrl={file.uploadedByAvatarUrl || file.avatarUrl}
+                                                                        isCurrentUser={file.isMe}
+                                                                        size="sm"
+                                                                    />
                                                                     <span className="truncate text-[11.5px]">
                                                                         {file.owner}
                                                                     </span>
@@ -1887,7 +1926,7 @@ export default function HomePage() {
                                                                             onClick={(e) => {
                                                                                 e.stopPropagation();
                                                                                 setSelectedFileIds([file.id.toString()]);
-                                                                                handleShareSelected();
+                                                                                handleShareSelected(file);
                                                                             }}
                                                                             className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
                                                                             title="Chia sẻ"
@@ -1920,11 +1959,11 @@ export default function HomePage() {
                                                                             type="button"
                                                                             onClick={(e) => handleToggleStar(file.id, e)}
                                                                             className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
-                                                                            title={starredFileIds.includes(file.id.toString()) ? 'Bỏ gắn dấu sao' : 'Gắn dấu sao'}
+                                                                            title={starredFileIdSet.has(file.id.toString()) ? 'Bỏ gắn dấu sao' : 'Gắn dấu sao'}
                                                                         >
                                                                             <Star
                                                                                 className={`w-3.5 h-3.5 transition-colors ${
-                                                                                    starredFileIds.includes(file.id.toString())
+                                                                                    starredFileIdSet.has(file.id.toString())
                                                                                         ? 'text-amber-500 fill-amber-400'
                                                                                         : 'text-gray-500 hover:text-amber-500'
                                                                                 }`}
@@ -1961,24 +2000,17 @@ export default function HomePage() {
                                             const config = getFileTypeConfig(file.fileType);
                                             const Icon = config.icon;
                                             const avatarClass = getAvatarColor(file.owner);
-                                            const isSelected = selectedFileIds.includes(file.id.toString());
-                                            const canMove = true;
+                                            const isSelected = selectedFileIdSet.has(file.id.toString());
 
                                             return (
                                                 <div
                                                     key={file.id}
-                                                    draggable={canMove}
-                                                    onDragStart={(e) => {
-                                                        if (!canMove) {
-                                                            e.preventDefault();
-                                                            return;
-                                                        }
-                                                        handleFileDragStart(file, e);
-                                                    }}
+                                                    draggable
+                                                    onDragStart={(e) => handleFileDragStart(file, e)}
                                                     onClick={(e) => handleFileRowClick(file.id, e)}
                                                     onContextMenu={(e) => handleContextMenu(file, e)}
                                                     onDoubleClick={() => handleFileDoubleClick(file)}
-                                                    className={`rounded-2xl p-3 flex flex-col justify-between transition-all duration-150 group relative shadow-2xs ${canMove ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} select-none ${
+                                                    className={`rounded-2xl p-3 flex flex-col justify-between transition-all duration-150 group relative shadow-2xs cursor-grab active:cursor-grabbing select-none ${
                                                         isSelected
                                                             ? 'bg-[#c2e7ff] hover:bg-[#b5def7] dark:bg-blue-950/70 border-2 border-blue-500 shadow-xs'
                                                             : 'bg-[#f0f4f9] hover:bg-[#e6edf7] dark:bg-slate-800/80 dark:hover:bg-slate-800 border border-transparent hover:border-gray-200/90 dark:hover:border-slate-700/80'
@@ -1994,10 +2026,6 @@ export default function HomePage() {
                                                                     <Icon className="w-3.5 h-3.5" />
                                                                 </div>
                                                                 <span
-                                                                    onClick={(e) => {
-                                                                        if (e.ctrlKey || e.shiftKey || e.metaKey) return;
-                                                                        handleFileDoubleClick(file);
-                                                                    }}
                                                                     className="text-xs font-medium text-gray-800 dark:text-slate-100 truncate cursor-pointer hover:underline"
                                                                     title={file.name}
                                                                 >
@@ -2021,10 +2049,6 @@ export default function HomePage() {
 
                                                         {/* Preview Thumbnail Box (Snapshot preview) */}
                                                         <div
-                                                            onClick={(e) => {
-                                                                if (e.ctrlKey || e.shiftKey || e.metaKey) return;
-                                                                handleFileDoubleClick(file);
-                                                            }}
                                                             className="w-full h-32 my-2 rounded-lg bg-white dark:bg-slate-950 border border-gray-200/80 dark:border-slate-800 overflow-hidden cursor-pointer shadow-2xs hover:shadow-xs transition relative"
                                                         >
                                                             <FileThumbnailPreview id={file.id} name={file.name} fileType={file.fileType} />
@@ -2064,7 +2088,11 @@ export default function HomePage() {
                         {/* Drawer Header */}
                         <div className="px-4 py-3 border-b border-[#E0E2E0]/70 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
                             <div className="flex items-center gap-2 min-w-0 flex-1">
-                                {effectiveDetailFile ? (
+                                {activeDetailFolder ? (
+                                    <div className="w-5 h-5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-600 flex items-center justify-center shrink-0">
+                                        <Folder className="w-3.5 h-3.5 fill-blue-600/30" />
+                                    </div>
+                                ) : effectiveDetailFile ? (
                                     (() => {
                                         const ext = effectiveDetailFile.fileType || effectiveDetailFile.name.split('.').pop() || '';
                                         const config = getFileTypeConfig(ext);
@@ -2080,8 +2108,11 @@ export default function HomePage() {
                                         <Folder className="w-3.5 h-3.5 fill-blue-600/30" />
                                     </div>
                                 )}
-                                <h3 className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate" title={effectiveDetailFile ? effectiveDetailFile.name : 'Drive của tôi'}>
-                                    {effectiveDetailFile ? effectiveDetailFile.name : 'Drive của tôi'}
+                                <h3
+                                    className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate"
+                                    title={activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : 'Drive của tôi')}
+                                >
+                                    {activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : 'Drive của tôi')}
                                 </h3>
                             </div>
                             <button
@@ -2123,6 +2154,133 @@ export default function HomePage() {
                         {/* Drawer Content - Scrollable independently without affecting page */}
                         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4 text-xs scrollbar-thin">
                             {detailActiveTab === 'details' ? (
+                                activeDetailFolder ? (
+                                    (() => {
+                                        const hasPersonalOwner = Boolean(activeDetailFolder.ownerId != null || activeDetailFolder.ownerName || activeDetailFolder.ownerEmail);
+                                        const isFolderOwner = Boolean(
+                                            hasPersonalOwner && (
+                                                (currentUser.id && activeDetailFolder.ownerId != null && String(activeDetailFolder.ownerId) === currentUser.id) ||
+                                                isCurrentUser(activeDetailFolder.ownerEmail) ||
+                                                isCurrentUser(activeDetailFolder.ownerName)
+                                            )
+                                        );
+                                        const fOwnerName = !hasPersonalOwner
+                                            ? 'Trưởng bộ phận'
+                                            : isFolderOwner
+                                                ? 'tôi'
+                                                : (activeDetailFolder.ownerName || 'Chủ sở hữu');
+                                        const activeFolderPerms = folderDetailPermissions.filter((p) => p.level !== 'DENY');
+                                        const fSharedDepts = activeFolderPerms.filter((p) => p.subjectType === 'DEPARTMENT');
+                                        const fSharedUsers = activeFolderPerms.filter((p) => p.subjectType === 'USER');
+
+                                        return (
+                                            <>
+                                                <div
+                                                    onClick={() => router.push(`/files?folderId=${activeDetailFolder.id}&folderName=${encodeURIComponent(activeDetailFolder.name)}`)}
+                                                    className="w-full h-28 rounded-xl border border-gray-200 dark:border-slate-800 bg-[#F0F4F9]/70 dark:bg-slate-800/40 flex flex-col items-center justify-center gap-1.5 text-blue-600 cursor-pointer hover:bg-[#e4ebf5] dark:hover:bg-slate-800 transition"
+                                                    title="Nhấp để mở thư mục"
+                                                >
+                                                    <Folder className="w-9 h-9 fill-blue-500/20" />
+                                                    <span className="font-medium text-[12.5px] text-gray-800 dark:text-slate-100 truncate max-w-[240px]">
+                                                        {activeDetailFolder.name}
+                                                    </span>
+                                                </div>
+
+                                                <div className="space-y-1.5 pt-0.5">
+                                                    <h4 className="text-[12.5px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                                                        Người có quyền truy cập
+                                                    </h4>
+                                                    <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                                                        {hasPersonalOwner && (
+                                                            <UserAvatar
+                                                                name={fOwnerName}
+                                                                email={activeDetailFolder.ownerEmail}
+                                                                avatarUrl={(activeDetailFolder as any).ownerAvatarUrl}
+                                                                isCurrentUser={isFolderOwner}
+                                                                size="md"
+                                                                title={`${fOwnerName} (Chủ sở hữu)`}
+                                                            />
+                                                        )}
+                                                        {fSharedDepts.map((d) => (
+                                                            <div
+                                                                key={`f-dept-${d.id}-${d.subjectId}`}
+                                                                className="h-6 px-2 rounded-full bg-[#EDF2FA] dark:bg-blue-950/50 text-[#0B57D0] dark:text-blue-300 flex items-center gap-1 text-[11px] font-medium shrink-0 border border-blue-200/60 dark:border-blue-800/60"
+                                                                title={`Phòng ban: ${d.subjectName} (${d.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'}${d.inherited ? ` - Kế thừa từ ${d.inheritedFromName || 'thư mục cha'}` : ''})`}
+                                                            >
+                                                                <Building2 className="w-3 h-3 shrink-0" />
+                                                                <span className="truncate max-w-[80px]">{d.subjectName}</span>
+                                                            </div>
+                                                        ))}
+                                                        {fSharedUsers.map((u) => (
+                                                            <UserAvatar
+                                                                key={`f-user-${u.id}-${u.subjectId}`}
+                                                                name={u.subjectName}
+                                                                email={u.subjectDetail}
+                                                                avatarUrl={u.subjectAvatarUrl}
+                                                                size="md"
+                                                                title={`${u.subjectName} (${u.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'}${u.inherited ? ` - Kế thừa từ ${u.inheritedFromName || 'thư mục cha'}` : ''})`}
+                                                            />
+                                                        ))}
+                                                    </div>
+                                                    <p className="text-[11.5px] text-[#444746] dark:text-[#C4C7C5] leading-normal pt-0.5">
+                                                        {!hasPersonalOwner
+                                                            ? (activeFolderPerms.length > 0
+                                                                ? `Thư mục bộ phận (mặc định Trưởng bộ phận quản lý). Đã chia sẻ với ${fSharedDepts.length ? `${fSharedDepts.length} phòng ban` : ''}${fSharedDepts.length && fSharedUsers.length ? ', ' : ''}${fSharedUsers.length ? `${fSharedUsers.length} người dùng` : ''}.`
+                                                                : 'Thư mục bộ phận (mặc định Trưởng bộ phận quản lý).')
+                                                            : (activeFolderPerms.length > 0
+                                                                ? `Do ${fOwnerName} sở hữu. Đã chia sẻ với ${fSharedDepts.length ? `${fSharedDepts.length} phòng ban` : ''}${fSharedDepts.length && fSharedUsers.length ? ', ' : ''}${fSharedUsers.length ? `${fSharedUsers.length} người dùng` : ''}.`
+                                                                : `Do ${fOwnerName} sở hữu.`)}
+                                                    </p>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setShareTarget({
+                                                                isOpen: true,
+                                                                folderId: activeDetailFolder.id,
+                                                                folderName: activeDetailFolder.name,
+                                                            });
+                                                        }}
+                                                        className="mt-1 inline-flex items-center justify-center px-3.5 py-1.5 rounded-full border border-[#747775]/60 dark:border-slate-600 text-[12px] font-medium text-[#0B57D0] dark:text-[#7CBBF3] hover:bg-[#0B57D0]/5 dark:hover:bg-blue-900/20 transition cursor-pointer"
+                                                    >
+                                                        Quản lý quyền truy cập
+                                                    </button>
+                                                </div>
+
+                                                <div className="border-t border-[#E0E2E0]/70 dark:border-slate-800 my-1" />
+
+                                                <div className="space-y-3">
+                                                    <h4 className="text-[12.5px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                                                        Thông tin chi tiết về thư mục
+                                                    </h4>
+                                                    <div>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Loại</p>
+                                                        <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">Thư mục</p>
+                                                    </div>
+                                                    <div>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Địa điểm</p>
+                                                        <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
+                                                            {activeDetailFolder.subtext || 'Drive của tôi'}
+                                                        </p>
+                                                    </div>
+                                                    <div>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Chủ sở hữu</p>
+                                                        <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
+                                                            {fOwnerName}
+                                                        </p>
+                                                    </div>
+                                                    {activeDetailFolder.createdAt && (
+                                                        <div>
+                                                            <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Ngày tạo</p>
+                                                            <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
+                                                                {formatGoogleDriveDetailDate(activeDetailFolder.createdAt)}
+                                                            </p>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </>
+                                        );
+                                    })()
+                                ) : (
                                 <>
                                     {/* 1. Miniature Document Thumbnail Preview */}
                                     {effectiveDetailFile ? (
@@ -2157,9 +2315,10 @@ export default function HomePage() {
                                         const ownerName = isEffectiveOwner ? 'tôi' : (effectiveDetailFile?.uploadedByName || effectiveDetailFile?.owner || 'Chủ sở hữu');
                                         const visibility = effectiveDetailFile?.visibility || 'INHERIT';
 
-                                        // Danh sách các phòng ban và user được cấp quyền từ DB
-                                        const sharedDepts = detailPermissions.filter((p) => p.subjectType === 'DEPARTMENT');
-                                        const sharedUsers = detailPermissions.filter((p) => p.subjectType === 'USER');
+                                        // Danh sách các phòng ban và user được cấp quyền từ DB (loại bỏ DENY)
+                                        const activePerms = detailPermissions.filter((p) => p.level !== 'DENY');
+                                        const sharedDepts = activePerms.filter((p) => p.subjectType === 'DEPARTMENT');
+                                        const sharedUsers = activePerms.filter((p) => p.subjectType === 'USER');
 
                                         // Tạo câu mô tả quyền truy cập thực tế theo chuẩn Google Drive & DB
                                         let accessDescription = '';
@@ -2234,6 +2393,7 @@ export default function HomePage() {
                                                             key={`user-${u.id}-${u.subjectId}`}
                                                             name={u.subjectName}
                                                             email={u.subjectDetail}
+                                                            avatarUrl={u.subjectAvatarUrl}
                                                             size="md"
                                                             title={`${u.subjectName} (${u.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'}${u.inherited ? ` - Kế thừa từ ${u.inheritedFromName || 'thư mục'}` : ''})`}
                                                         />
@@ -2375,7 +2535,12 @@ export default function HomePage() {
                                                     <div>
                                                         <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Đã mở</p>
                                                         <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
-                                                            {formatGoogleDriveDetailDate(effectiveDetailFile?.updatedAt)}, do tôi thực hiện
+                                                            {(() => {
+                                                                const openedAt = effectiveDetailFile?.id ? getFileLastOpened(effectiveDetailFile.id) : null;
+                                                                return openedAt
+                                                                    ? `${formatGoogleDriveDetailDate(openedAt)}, do tôi thực hiện`
+                                                                    : 'Chưa mở gần đây';
+                                                            })()}
                                                         </p>
                                                     </div>
 
@@ -2389,28 +2554,22 @@ export default function HomePage() {
 
                                                     {/* Mô tả */}
                                                     <div className="pt-0.5 pb-2">
-                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium mb-1.5">Mô tả</p>
-                                                        <textarea
-                                                            rows={1}
-                                                            placeholder="Thêm phần mô tả"
-                                                            defaultValue={effectiveDetailFile?.description || ''}
-                                                            onInput={(e) => {
-                                                                const el = e.currentTarget;
-                                                                el.style.height = 'auto';
-                                                                el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-                                                            }}
-                                                            className="w-full min-h-[36px] max-h-[120px] px-3 py-2 text-[12px] leading-snug rounded-[4px] border border-[#747775]/50 dark:border-slate-600 bg-transparent text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] dark:placeholder:text-slate-400 hover:border-[#1F1F1F] dark:hover:border-slate-300 focus:border-[#0B57D0] dark:focus:border-blue-500 focus:ring-1 focus:ring-[#0B57D0] dark:focus:ring-blue-500 outline-none transition-colors resize-none overflow-y-auto"
-                                                        />
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium mb-1">Mô tả</p>
+                                                        <p className="text-[12px] text-[#444746] dark:text-slate-400 italic">
+                                                            {effectiveDetailFile?.description || 'Chưa có mô tả'}
+                                                        </p>
                                                     </div>
                                                 </div>
                                             </div>
                                         );
                                     })()}
                                 </>
+                                )
                             ) : (
                                 /* ── TAB HOẠT ĐỘNG (GOOGLE DRIVE STANDARD) ── */
                                 <FileActivityDrawerTab
-                                    file={effectiveDetailFile}
+                                    file={activeDetailFolder ? null : effectiveDetailFile}
+                                    folder={activeDetailFolder}
                                     activityLogs={activityLogs}
                                 />
                             )}
@@ -2434,10 +2593,7 @@ export default function HomePage() {
                     >
                         <button
                             type="button"
-                            onClick={() => {
-                                handleOpenInGoogleDocs(contextMenu.file);
-                                setContextMenu(null);
-                            }}
+                            onClick={() => setShowOpenWithSubmenu((prev) => !prev)}
                             className="w-full px-3.5 py-1.5 flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                         >
                             <div className="flex items-center gap-2.5">
@@ -2477,6 +2633,8 @@ export default function HomePage() {
                                 <button
                                     type="button"
                                     onClick={() => {
+                                        recordFileOpened(contextMenu.file.id);
+                                        fileManagementService.markFileOpened(contextMenu.file.id).catch(() => {});
                                         setOnlyOfficeModalFile(contextMenu.file);
                                         setContextMenu(null);
                                         setShowOpenWithSubmenu(false);
@@ -2499,11 +2657,11 @@ export default function HomePage() {
                     <button
                         type="button"
                         onClick={() => {
-                            if (contextMenu?.file) {
+                            if (selectedFileIds.length > 1) {
+                                handleDownloadSelected();
+                            } else {
                                 handleDownloadSingleFile(contextMenu.file.id, contextMenu.file.name);
                                 setContextMenu(null);
-                            } else {
-                                handleDownloadSelected();
                             }
                         }}
                         className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
@@ -2591,7 +2749,7 @@ export default function HomePage() {
                     {/* 6. Chia sẻ > */}
                     <button
                         type="button"
-                        onClick={handleShareSelected}
+                        onClick={() => handleShareSelected(contextMenu.file)}
                         className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                     >
                         <div className="flex items-center gap-2.5">
@@ -2632,12 +2790,7 @@ export default function HomePage() {
                     >
                         <button
                             type="button"
-                            onClick={() => {
-                                setActiveDetailFile(contextMenu.file);
-                                setDetailActiveTab('details');
-                                setShowInfoPanel(true);
-                                setContextMenu(null);
-                            }}
+                            onClick={() => setShowFileInfoSubmenu((prev) => !prev)}
                             className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                         >
                             <div className="flex items-center gap-2.5">
@@ -2660,7 +2813,7 @@ export default function HomePage() {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setActiveDetailFile(contextMenu.file);
+                                        setActiveDetailFileId(contextMenu.file.id.toString());
                                         setDetailActiveTab('details');
                                         setShowInfoPanel(true);
                                         setContextMenu(null);
@@ -2679,7 +2832,7 @@ export default function HomePage() {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setActiveDetailFile(contextMenu.file);
+                                        setActiveDetailFileId(contextMenu.file.id.toString());
                                         setDetailActiveTab('activity');
                                         setShowInfoPanel(true);
                                         setContextMenu(null);
@@ -2718,7 +2871,19 @@ export default function HomePage() {
                     {/* 10. Chuyển vào thùng rác */}
                     <button
                         type="button"
-                        onClick={handleRequestDeleteFiles}
+                        onClick={() => {
+                            if (selectedFileIds.length > 1) {
+                                handleRequestDeleteFiles();
+                            } else {
+                                setDeleteModal({
+                                    type: 'files',
+                                    title: 'Chuyển vào thùng rác?',
+                                    message: `Tệp "${contextMenu.file.name}" sẽ được chuyển vào thùng rác.`,
+                                    targetIds: [contextMenu.file.id],
+                                });
+                                setContextMenu(null);
+                            }
+                        }}
                         className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 transition cursor-pointer"
                     >
                         <div className="flex items-center gap-2.5">
@@ -2744,7 +2909,11 @@ export default function HomePage() {
                         folderName: f.name,
                     });
                 }}
-                onFolderInfo={() => setShowInfoPanel(true)}
+                onFolderInfo={(f) => {
+                    setActiveDetailFolder(f);
+                    setDetailActiveTab('details');
+                    setShowInfoPanel(true);
+                }}
                 onDeleteFolder={handleRequestDeleteFolder}
             />
 
@@ -2864,34 +3033,29 @@ export default function HomePage() {
                 </div>
             )}
 
-            {/* CONFIRM DELETE MODAL (Chuẩn giao diện Google Drive, thay thế hoàn toàn window.confirm / alert) */}
+            {/* CONFIRM DELETE MODAL (Chuẩn giao diện Google Drive / Material 3) */}
             {deleteModal && (
-                <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
-                    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 w-full max-w-sm p-6 animate-in zoom-in-95 duration-150">
-                        <div className="flex items-center gap-3 mb-3">
-                            <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/50 flex items-center justify-center text-red-600 dark:text-red-400 shrink-0">
-                                <Trash2 className="w-5 h-5" />
-                            </div>
-                            <div>
-                                <h3 className="text-base font-semibold text-gray-900 dark:text-slate-100">
-                                    {deleteModal.title}
-                                </h3>
-                                <p className="text-xs text-gray-500 dark:text-slate-400">
-                                    Thao tác này có thể khôi phục trong Thùng rác
-                                </p>
-                            </div>
-                        </div>
-
-                        <p className="text-[13px] text-gray-600 dark:text-slate-300 mb-6 leading-relaxed">
+                <div
+                    className="fixed inset-0 bg-black/35 backdrop-blur-[1px] flex items-center justify-center z-[100] p-4 animate-in fade-in duration-150"
+                    onClick={() => !isDeletingItem && setDeleteModal(null)}
+                >
+                    <div
+                        className="bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_8px_30px_rgba(0,0,0,0.18)] w-full max-w-[400px] p-6 animate-in zoom-in-95 duration-150 text-[#1F1F1F] dark:text-[#E3E3E3]"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <h3 className="text-[20px] font-normal leading-snug text-[#1F1F1F] dark:text-[#E3E3E3]">
+                            {deleteModal.title}
+                        </h3>
+                        <p className="text-[14px] text-[#444746] dark:text-slate-300 mt-3 mb-6 leading-relaxed">
                             {deleteModal.message}
                         </p>
 
-                        <div className="flex items-center justify-end gap-2.5">
+                        <div className="flex items-center justify-end gap-2">
                             <button
                                 type="button"
                                 onClick={() => setDeleteModal(null)}
                                 disabled={isDeletingItem}
-                                className="px-4 py-2 text-xs font-medium text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer"
+                                className="px-5 py-2 text-[14px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#0B57D0]/10 dark:hover:bg-blue-950/40 rounded-full transition cursor-pointer disabled:opacity-50"
                             >
                                 Hủy
                             </button>
@@ -2899,78 +3063,67 @@ export default function HomePage() {
                                 type="button"
                                 onClick={handleConfirmDelete}
                                 disabled={isDeletingItem}
-                                className="px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#D93025] hover:bg-[#B3261E] disabled:opacity-50 rounded-full transition cursor-pointer flex items-center gap-2"
                             >
-                                {isDeletingItem && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                                Chuyển vào thùng rác
+                                {isDeletingItem && <RefreshCw className="w-4 h-4 animate-spin" />}
+                                <span>Chuyển vào thùng rác</span>
                             </button>
                         </div>
                     </div>
                 </div>
             )}
 
-            {/* Upload Modal */}
-            {showUploadModal && (
-                <UploadFileModal
-                    parentFolderName="Kho tài liệu"
-                    onClose={() => setShowUploadModal(false)}
-                    onUpload={async () => {
-                        setShowUploadModal(false);
-                        toast.success('Đang xử lý tải tệp lên...');
-                        fetchHomeData();
-                    }}
-                />
-            )}
-
-            {/* GOOGLE DRIVE DARK SNACKBAR TOAST FOR RENAME (media_1791049803567.png) */}
-            {renameToast && (
-                <div className="fixed bottom-4 left-4 z-[9999] flex items-center gap-4 bg-[#202124] text-white px-4 py-2.5 rounded-[4px] shadow-2xl border border-white/10 animate-in fade-in slide-in-from-bottom-2 duration-150 select-none">
-                    <span className="text-[13.5px] font-normal text-[#e8eaed] tracking-tight">
-                        Đã đổi tên “{renameToast.oldName}” thành “{renameToast.newName}”
-                    </span>
-                    <div className="flex items-center gap-3 shrink-0 ml-1">
-                        <button
-                            type="button"
-                            onClick={handleUndoRename}
-                            className="text-white hover:text-[#8ab4f8] font-medium text-[13.5px] hover:underline cursor-pointer transition px-1 py-0.5"
-                        >
-                            Hủy
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setRenameToast(null)}
-                            className="p-1 text-gray-400 hover:text-white rounded-full transition cursor-pointer hover:bg-white/10"
-                            title="Đóng"
-                        >
-                            <X className="w-4 h-4" />
-                        </button>
-                    </div>
-                </div>
-            )}
-
-            {/* GOOGLE DRIVE DARK SNACKBAR TOAST FOR MOVE FILE */}
-            {moveToast && (
-                <div className="fixed bottom-4 left-4 z-[9999] flex items-center gap-4 bg-[#202124] text-white px-4 py-2.5 rounded-[4px] shadow-2xl border border-white/10 animate-in fade-in slide-in-from-bottom-2 duration-150 select-none">
-                    <span className="text-[13.5px] font-normal text-[#e8eaed] tracking-tight">
-                        {moveToast.message}
-                    </span>
-                    <div className="flex items-center gap-3 shrink-0 ml-1">
-                        <button
-                            type="button"
-                            onClick={handleUndoMove}
-                            className="text-white hover:text-[#8ab4f8] font-medium text-[13.5px] hover:underline cursor-pointer transition px-1 py-0.5"
-                        >
-                            Hủy
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setMoveToast(null)}
-                            className="p-1 text-gray-400 hover:text-white rounded-full transition cursor-pointer hover:bg-white/10"
-                            title="Đóng"
-                        >
-                            <X className="w-4 h-4" />
-                        </button>
-                    </div>
+            {/* GOOGLE DRIVE DARK SNACKBAR TOASTS (stacked cleanly so renameToast & moveToast never overlap) */}
+            {(renameToast || moveToast) && (
+                <div className="fixed bottom-4 left-4 z-[9999] flex flex-col gap-2 select-none">
+                    {renameToast && (
+                        <div className="flex items-center gap-4 bg-[#202124] text-white px-4 py-2.5 rounded-[4px] shadow-2xl border border-white/10 animate-in fade-in slide-in-from-bottom-2 duration-150">
+                            <span className="text-[13.5px] font-normal text-[#e8eaed] tracking-tight">
+                                Đã đổi tên “{renameToast.oldName}” thành “{renameToast.newName}”
+                            </span>
+                            <div className="flex items-center gap-3 shrink-0 ml-1">
+                                <button
+                                    type="button"
+                                    onClick={handleUndoRename}
+                                    className="text-white hover:text-[#8ab4f8] font-medium text-[13.5px] hover:underline cursor-pointer transition px-1 py-0.5"
+                                >
+                                    Hủy
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={dismissRenameToast}
+                                    className="p-1 text-gray-400 hover:text-white rounded-full transition cursor-pointer hover:bg-white/10"
+                                    title="Đóng"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                        </div>
+                    )}
+                    {moveToast && (
+                        <div className="flex items-center gap-4 bg-[#202124] text-white px-4 py-2.5 rounded-[4px] shadow-2xl border border-white/10 animate-in fade-in slide-in-from-bottom-2 duration-150">
+                            <span className="text-[13.5px] font-normal text-[#e8eaed] tracking-tight">
+                                {moveToast.message}
+                            </span>
+                            <div className="flex items-center gap-3 shrink-0 ml-1">
+                                <button
+                                    type="button"
+                                    onClick={handleUndoMove}
+                                    className="text-white hover:text-[#8ab4f8] font-medium text-[13.5px] hover:underline cursor-pointer transition px-1 py-0.5"
+                                >
+                                    Hủy
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={dismissMoveToast}
+                                    className="p-1 text-gray-400 hover:text-white rounded-full transition cursor-pointer hover:bg-white/10"
+                                    title="Đóng"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                        </div>
+                    )}
                 </div>
             )}
 
@@ -2984,7 +3137,11 @@ export default function HomePage() {
                     fileId={shareTarget.fileId}
                     fileName={shareTarget.fileName}
                     onSuccess={() => {
-                        if (effectiveDetailFile && effectiveDetailFile.id) {
+                        if (activeDetailFolder && activeDetailFolder.id) {
+                            forderService.getFolderPermissions(activeDetailFolder.id)
+                                .then((perms) => setFolderDetailPermissions(perms || []))
+                                .catch(() => {});
+                        } else if (effectiveDetailFile && effectiveDetailFile.id) {
                             fileManagementService.getFilePermissions(effectiveDetailFile.id)
                                 .then((perms) => setDetailPermissions(perms || []))
                                 .catch(() => {});

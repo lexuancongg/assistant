@@ -1,15 +1,22 @@
 'use client';
-import { useEffect, useState, useRef } from 'react';
-import { Search, Plus, MoreHorizontal, X, Loader2, Check } from 'lucide-react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { useRouter } from 'next/navigation';
+import { Search, Plus, MoreHorizontal, X, Loader2, ChevronLeft, ChevronRight } from 'lucide-react';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import userService, { UserDto } from '@/services/user/userService';
 import toast from 'react-hot-toast';
 import UserAvatar from '@/components/common/UserAvatar';
 
+const PAGE_SIZE = 10;
+
 export default function UsersPage() {
     usePageBreadcrumb(['Bảo mật & Quản trị', 'Quản lý nhân viên']);
+    const router = useRouter();
+    const [authorized, setAuthorized] = useState<boolean | null>(null);
     const [users, setUsers] = useState<UserDto[]>([]);
     const [query, setQuery] = useState('');
+    const [currentPage, setCurrentPage] = useState(1);
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
@@ -19,37 +26,113 @@ export default function UsersPage() {
     const [isCreating, setIsCreating] = useState(false);
     const [togglingId, setTogglingId] = useState<string | number | null>(null);
     const [openMenuId, setOpenMenuId] = useState<string | number | null>(null);
+    const [menuCoords, setMenuCoords] = useState<{ top: number; left: number } | null>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
+    const loadSeqRef = useRef(0);
+
+    useEffect(() => {
+        try {
+            const raw = localStorage.getItem('user') || sessionStorage.getItem('user');
+            const parsed = raw ? JSON.parse(raw) : null;
+            if (!parsed || parsed.role !== 'ADMIN') {
+                setAuthorized(false);
+                toast.error('Bạn không có quyền truy cập trang Quản lý nhân viên');
+                router.replace('/home');
+                return;
+            }
+            setAuthorized(true);
+        } catch {
+            setAuthorized(false);
+            router.replace('/home');
+        }
+    }, [router]);
 
     useEffect(() => {
         const handleClose = (e: MouseEvent) => {
-            const target = e.target as HTMLElement;
-            if (!target.closest('[data-user-menu]')) {
+            if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
                 setOpenMenuId(null);
+                setMenuCoords(null);
             }
         };
-        window.addEventListener('mousedown', handleClose);
-        return () => window.removeEventListener('mousedown', handleClose);
-    }, []);
+        const handleScroll = () => {
+            setOpenMenuId(null);
+            setMenuCoords(null);
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setOpenMenuId(null);
+                setMenuCoords(null);
+                if (showCreateModal && !isCreating) {
+                    closeCreateModal();
+                }
+            }
+        };
+        document.addEventListener('mousedown', handleClose);
+        window.addEventListener('scroll', handleScroll, true);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClose);
+            window.removeEventListener('scroll', handleScroll, true);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [showCreateModal, isCreating]);
 
-    const loadUsers = async (silent = false) => {
+    const loadUsers = useCallback(async (silent = false) => {
+        const seq = ++loadSeqRef.current;
         if (!silent) setLoading(true);
         try {
             const data = await userService.getUsers();
-            setUsers(data);
-        } catch (err) {
-            console.warn('Cannot fetch users:', err);
+            if (seq === loadSeqRef.current) {
+                setUsers(data);
+            }
+        } catch (err: any) {
+            if (seq === loadSeqRef.current) {
+                toast.error('Không thể tải danh sách nhân viên: ' + (err?.message || 'Vui lòng thử lại'));
+            }
         } finally {
-            setLoading(false);
+            if (seq === loadSeqRef.current) {
+                setLoading(false);
+            }
         }
-    };
-
-    useEffect(() => {
-        loadUsers();
     }, []);
 
-    const filtered = users.filter(
-        (u) => u.name.toLowerCase().includes(query.toLowerCase()) || u.email.toLowerCase().includes(query.toLowerCase())
-    );
+    useEffect(() => {
+        if (authorized) {
+            loadUsers();
+        }
+    }, [authorized, loadUsers]);
+
+    const filtered = useMemo(() => {
+        const q = query.trim().toLowerCase();
+        if (!q) return users;
+        return users.filter(
+            (u) =>
+                (u.name || '').toLowerCase().includes(q) ||
+                (u.email || '').toLowerCase().includes(q)
+        );
+    }, [users, query]);
+
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [query]);
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const startIdx = (safePage - 1) * PAGE_SIZE;
+    const pagedUsers = filtered.slice(startIdx, startIdx + PAGE_SIZE);
+
+    const resetCreateForm = () => {
+        setName('');
+        setEmail('');
+        setPassword('');
+        setRole('USER');
+    };
+
+    const closeCreateModal = () => {
+        if (isCreating) return;
+        setShowCreateModal(false);
+        resetCreateForm();
+    };
 
     const handleCreateUser = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -57,18 +140,16 @@ export default function UsersPage() {
 
         setIsCreating(true);
         try {
-            await userService.createUser({
+            const created = await userService.createUser({
                 name: name.trim(),
                 email: email.trim(),
                 password: password.trim(),
                 role
             });
             toast.success('Tạo nhân viên thành công!');
+            setUsers((prev) => [created, ...prev]);
             setShowCreateModal(false);
-            setName('');
-            setEmail('');
-            setPassword('');
-            await loadUsers(true);
+            resetCreateForm();
         } catch (err: any) {
             toast.error('Tạo nhân viên thất bại: ' + (err?.message || err));
         } finally {
@@ -77,16 +158,32 @@ export default function UsersPage() {
     };
 
     const handleToggleStatus = async (id: string | number, currentStatus: string) => {
-        const nextStatus = currentStatus.toUpperCase() === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+        if (togglingId !== null) return;
+        const nextStatus = currentStatus?.toUpperCase() === 'ACTIVE' ? 'LOCKED' : 'ACTIVE';
         setTogglingId(id);
         try {
-            await userService.updateStatus(id, nextStatus);
+            const updated = await userService.updateStatus(id, nextStatus);
+            setUsers((prev) => prev.map((u) => (u.id === id ? updated : u)));
             toast.success(nextStatus === 'ACTIVE' ? 'Đã kích hoạt tài khoản!' : 'Đã tạm khóa tài khoản!');
-            await loadUsers(true);
         } catch (err: any) {
             toast.error('Cập nhật trạng thái thất bại: ' + (err?.message || err));
         } finally {
             setTogglingId(null);
+        }
+    };
+
+    const handleToggleMenu = (e: React.MouseEvent<HTMLButtonElement>, userId: string | number) => {
+        e.stopPropagation();
+        if (openMenuId === userId) {
+            setOpenMenuId(null);
+            setMenuCoords(null);
+        } else {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMenuCoords({
+                top: rect.bottom + 4,
+                left: Math.max(10, rect.right - 176),
+            });
+            setOpenMenuId(userId);
         }
     };
 
@@ -96,16 +193,25 @@ export default function UsersPage() {
         return 'Nhân viên';
     };
 
+    if (authorized !== true) {
+        return null;
+    }
+
+    const activeMenuUser = openMenuId !== null ? users.find((u) => u.id === openMenuId) : null;
+
     return (
-        <div className="px-6 pt-3 pb-6 relative min-h-[calc(100vh-64px)] flex flex-col font-sans select-none">
+        <div className="px-6 pt-3 pb-6 relative h-full overflow-y-auto flex flex-col font-sans">
             {/* Header đồng bộ chuẩn Google Drive */}
-            <div className="flex items-center justify-between pb-3 shrink-0">
+            <div className="flex items-center justify-between pb-3 shrink-0 select-none">
                 <h1 className="text-[20px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] tracking-normal">
                     Quản lý nhân viên
                 </h1>
                 <button
                     type="button"
-                    onClick={() => setShowCreateModal(true)}
+                    onClick={() => {
+                        resetCreateForm();
+                        setShowCreateModal(true);
+                    }}
                     className="h-[36px] px-4 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer shadow-none"
                 >
                     <Plus className="w-4 h-4" />
@@ -123,15 +229,25 @@ export default function UsersPage() {
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
                             placeholder="Tìm kiếm nhân viên..."
-                            className="w-full pl-9 pr-4 py-1.5 text-[13px] rounded-full bg-[#EDF2FC] dark:bg-[#282A2C] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] border-0 focus:bg-white dark:focus:bg-[#1E1F20] focus:outline-none focus:ring-1 focus:ring-[#0B57D0] transition"
+                            className="w-full pl-9 pr-8 py-1.5 text-[13px] rounded-full bg-[#EDF2FC] dark:bg-[#282A2C] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] border-0 focus:bg-white dark:focus:bg-[#1E1F20] focus:outline-none focus:ring-1 focus:ring-[#0B57D0] transition"
                         />
+                        {query && (
+                            <button
+                                type="button"
+                                onClick={() => setQuery('')}
+                                className="w-5 h-5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-[#747775] flex items-center justify-center absolute right-2 top-1.5 cursor-pointer"
+                                title="Xóa tìm kiếm"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
                     </div>
 
                     {/* Table */}
                     <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse table-fixed">
                             <thead>
-                                <tr className="border-b border-[#E0E0E0] dark:border-neutral-800 text-[13px] font-normal text-[#444746] dark:text-neutral-400 h-11">
+                                <tr className="border-b border-[#E0E0E0] dark:border-neutral-800 text-[13px] font-normal text-[#444746] dark:text-neutral-400 h-11 select-none">
                                     <th className="py-2 px-3 font-normal w-[32%]">Họ và tên</th>
                                     <th className="py-2 px-3 font-normal w-[32%]">Email</th>
                                     <th className="py-2 px-3 font-normal w-[18%]">Vai trò</th>
@@ -156,9 +272,8 @@ export default function UsersPage() {
                                         </tr>
                                     ))
                                 ) : (
-                                    filtered.map((user) => {
-                                        const initial = (user.avatarInitial || user.name?.charAt(0) || '?').toUpperCase();
-                                        const isActionOpen = openMenuId === user.id;
+                                    pagedUsers.map((user) => {
+                                        const isToggling = togglingId === user.id;
 
                                         return (
                                             <tr
@@ -199,39 +314,19 @@ export default function UsersPage() {
                                                     </div>
                                                 </td>
                                                 <td className="py-2 px-3 text-center">
-                                                    <div className="relative inline-block" data-user-menu>
-                                                        <button
-                                                            type="button"
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                setOpenMenuId(isActionOpen ? null : user.id);
-                                                            }}
-                                                            className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#444746] dark:text-neutral-400 hover:text-[#1F1F1F] dark:hover:text-white inline-flex items-center justify-center transition cursor-pointer"
-                                                            title="Thao tác"
-                                                        >
+                                                    <button
+                                                        type="button"
+                                                        disabled={isToggling}
+                                                        onClick={(e) => handleToggleMenu(e, user.id)}
+                                                        className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#444746] dark:text-neutral-400 hover:text-[#1F1F1F] dark:hover:text-white inline-flex items-center justify-center transition cursor-pointer disabled:opacity-50"
+                                                        title="Thao tác"
+                                                    >
+                                                        {isToggling ? (
+                                                            <Loader2 className="w-4 h-4 animate-spin" />
+                                                        ) : (
                                                             <MoreHorizontal className="w-4 h-4" />
-                                                        </button>
-
-                                                        {isActionOpen && (
-                                                            <div
-                                                                onClick={(e) => e.stopPropagation()}
-                                                                className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-neutral-700 py-1.5 z-50 w-44 animate-in fade-in duration-100 text-left"
-                                                            >
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => {
-                                                                        setOpenMenuId(null);
-                                                                        handleToggleStatus(user.id, user.status);
-                                                                    }}
-                                                                    className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-neutral-700 text-[#1F1F1F] dark:text-[#E3E3E3] cursor-pointer transition-colors"
-                                                                >
-                                                                    <span>
-                                                                        {user.status?.toUpperCase() === 'ACTIVE' ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}
-                                                                    </span>
-                                                                </button>
-                                                            </div>
                                                         )}
-                                                    </div>
+                                                    </button>
                                                 </td>
                                             </tr>
                                         );
@@ -251,25 +346,86 @@ export default function UsersPage() {
                 </div>
 
                 {/* Footer Pagination chuẩn Google Drive */}
-                <div className="flex items-center justify-between pt-4 border-t border-[#E0E0E0] dark:border-neutral-800 mt-6 text-[12.5px] text-[#747775]">
+                <div className="flex items-center justify-between pt-4 border-t border-[#E0E0E0] dark:border-neutral-800 mt-6 text-[12.5px] text-[#747775] select-none">
                     <span>
-                        Hiển thị 1–{filtered.length} trong {filtered.length} kết quả
+                        {filtered.length === 0
+                            ? '0 kết quả'
+                            : `Hiển thị ${startIdx + 1}–${Math.min(startIdx + PAGE_SIZE, filtered.length)} trong ${filtered.length} kết quả`}
                     </span>
-                    <span className="w-7 h-7 rounded-full bg-[#0B57D0] text-white text-[12px] font-medium flex items-center justify-center">
-                        1
-                    </span>
+                    <div className="flex items-center gap-1">
+                        <button
+                            type="button"
+                            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                            disabled={safePage <= 1}
+                            className="w-7 h-7 rounded-full text-[#747775] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 flex items-center justify-center transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                            aria-label="Trang trước"
+                        >
+                            <ChevronLeft className="w-4 h-4" />
+                        </button>
+                        <span className="w-7 h-7 rounded-full bg-[#0B57D0] text-white text-[12px] font-medium flex items-center justify-center">
+                            {safePage}
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                            disabled={safePage >= totalPages}
+                            className="w-7 h-7 rounded-full text-[#747775] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 flex items-center justify-center transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                            aria-label="Trang sau"
+                        >
+                            <ChevronRight className="w-4 h-4" />
+                        </button>
+                    </div>
                 </div>
             </div>
 
+            {/* Action Menu Portal */}
+            {activeMenuUser && menuCoords && typeof document !== 'undefined' && createPortal(
+                <div
+                    ref={menuRef}
+                    style={{
+                        position: 'fixed',
+                        top: `${menuCoords.top}px`,
+                        left: `${menuCoords.left}px`,
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-[9999] text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200 text-left"
+                >
+                    <button
+                        type="button"
+                        disabled={togglingId !== null}
+                        onClick={() => {
+                            const target = activeMenuUser;
+                            setOpenMenuId(null);
+                            setMenuCoords(null);
+                            handleToggleStatus(target.id, target.status);
+                        }}
+                        className="w-full flex items-center justify-between px-3.5 py-1.5 text-left font-normal hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer transition disabled:opacity-50"
+                    >
+                        <span>
+                            {activeMenuUser.status?.toUpperCase() === 'ACTIVE' ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}
+                        </span>
+                    </button>
+                </div>,
+                document.body
+            )}
+
             {/* Modal Thêm người dùng chuẩn Material 3 */}
             {showCreateModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs px-4">
-                    <div className="bg-white dark:bg-[#282A2C] rounded-2xl w-full max-w-md p-6 shadow-2xl border border-gray-100 dark:border-neutral-700">
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs px-4"
+                    onClick={closeCreateModal}
+                >
+                    <div
+                        className="bg-white dark:bg-[#282A2C] rounded-2xl w-full max-w-md p-6 shadow-2xl border border-gray-100 dark:border-neutral-700"
+                        onClick={(e) => e.stopPropagation()}
+                    >
                         <div className="flex items-center justify-between mb-4">
                             <h2 className="text-[18px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">Thêm nhân viên mới</h2>
                             <button
-                                onClick={() => setShowCreateModal(false)}
-                                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-gray-100 dark:hover:bg-neutral-700 text-gray-500 transition cursor-pointer"
+                                type="button"
+                                onClick={closeCreateModal}
+                                disabled={isCreating}
+                                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-gray-100 dark:hover:bg-neutral-700 text-gray-500 transition cursor-pointer disabled:opacity-50"
                             >
                                 <X className="w-4 h-4" />
                             </button>
@@ -278,11 +434,12 @@ export default function UsersPage() {
                             <div>
                                 <label className="text-[12px] font-medium text-[#444746] dark:text-neutral-400">Họ và tên</label>
                                 <input
+                                    autoFocus
                                     type="text"
                                     value={name}
                                     onChange={(e) => setName(e.target.value)}
                                     placeholder="Nhập họ và tên..."
-                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
+                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
                                     required
                                 />
                             </div>
@@ -293,7 +450,7 @@ export default function UsersPage() {
                                     value={email}
                                     onChange={(e) => setEmail(e.target.value)}
                                     placeholder="user@enterprise.ai"
-                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
+                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
                                     required
                                 />
                             </div>
@@ -304,7 +461,8 @@ export default function UsersPage() {
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder="••••••••"
-                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
+                                    minLength={6}
+                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
                                     required
                                 />
                             </div>
@@ -313,7 +471,7 @@ export default function UsersPage() {
                                 <select
                                     value={role}
                                     onChange={(e) => setRole(e.target.value)}
-                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
+                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
                                 >
                                     <option value="USER" className="dark:bg-[#1E1F20]">Nhân viên</option>
                                     <option value="MANAGER" className="dark:bg-[#1E1F20]">Quản lý</option>
@@ -323,7 +481,7 @@ export default function UsersPage() {
                             <div className="flex justify-end gap-2.5 mt-4 pt-2">
                                 <button
                                     type="button"
-                                    onClick={() => setShowCreateModal(false)}
+                                    onClick={closeCreateModal}
                                     className="h-[36px] px-4 rounded-full border border-[#747775]/40 hover:border-[#1F1F1F] dark:border-neutral-600 dark:hover:border-neutral-400 text-[13px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 transition cursor-pointer"
                                     disabled={isCreating}
                                 >

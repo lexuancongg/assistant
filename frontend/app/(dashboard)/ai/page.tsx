@@ -123,14 +123,27 @@ function formatMarkdownContent(raw: string, filesList: FileItemDto[] = []): stri
 
     // Tự động nhận diện tên file có trong hệ thống và chuyển thành markdown link có thể click mở
     if (filesList && filesList.length > 0) {
+        // Bảo vệ các markdown link đã tồn tại để tránh lồng link khi tên file ngắn nằm trong tên file dài
+        const protectedLinks: string[] = [];
+        formatted = formatted.replace(/\[[^\]]+\]\([^)]+\)/g, (match) => {
+            const idx = protectedLinks.length;
+            protectedLinks.push(match);
+            return `@@MD_LINK_${idx}@@`;
+        });
+
         const sorted = [...filesList].sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0));
         for (const f of sorted) {
             if (!f.name || f.name.length < 3) continue;
-            // Escape special regex characters in file name safely
             const escaped = f.name.replace(/[.*+?^${}()|[\]\\]/g, (match) => '\\' + match);
             const regex = new RegExp(`(?<!\\[)(?:\\*\\*|[\`"'])?(${escaped})(?:\\*\\*|[\`"'])?(?!\\s*\\]\\(/files)`, 'gi');
-            formatted = formatted.replace(regex, `[${f.name}](/files?fileId=${f.id})`);
+            formatted = formatted.replace(regex, (match) => {
+                const idx = protectedLinks.length;
+                protectedLinks.push(`[${f.name}](/files?fileId=${f.id})`);
+                return `@@MD_LINK_${idx}@@`;
+            });
         }
+
+        formatted = formatted.replace(/@@MD_LINK_(\d+)@@/g, (_, idx) => protectedLinks[Number(idx)] || '');
     }
 
     // Loại bỏ các đoạn chú thích số thứ tự thừa như "(tài liệu số 1 trong danh sách)", "(tài liệu 1)"
@@ -146,8 +159,6 @@ function GeminiDiamondIcon({ className = 'w-4 h-4 text-gray-500' }: { className?
         </svg>
     );
 }
-
-const DEFAULT_SAMPLE_SESSIONS: ChatHistorySession[] = [];
 
 function DriveAiContent() {
     usePageBreadcrumb(['Drive', 'Hỏi Gemini']);
@@ -171,16 +182,15 @@ function DriveAiContent() {
     const paramFolderName = searchParams.get('folderName');
     const paramFileId = searchParams.get('fileId');
     const paramFileName = searchParams.get('fileName');
+    const paramSessionId = searchParams.get('sessionId');
 
     // Tab state: 'sources' | 'log'
     const [activeTab, setActiveTab] = useState<'sources' | 'log'>('sources');
 
     // Sources state
     const [sources, setSources] = useState<SourceItem[]>([]);
-    const [suggestedFiles, setSuggestedFiles] = useState<FileItemDto[]>([]);
     const [allFiles, setAllFiles] = useState<FileItemDto[]>([]);
     const [allFolders, setAllFolders] = useState<any[]>([]);
-    const [isSuggestedOpen, setIsSuggestedOpen] = useState(true);
     const [showAddSourceModal, setShowAddSourceModal] = useState(false);
     const [sourceSearchQuery, setSourceSearchQuery] = useState('');
 
@@ -188,31 +198,55 @@ function DriveAiContent() {
     const [previewFile, setPreviewFile] = useState<{ id: string | number; name: string; fileType?: string } | null>(null);
 
     // AI Overview & Chat states
-    const [executionMode, setExecutionMode] = useState<'AGENTIC_WORKFLOW' | 'STANDARD_RAG'>('AGENTIC_WORKFLOW');
+    const [executionMode] = useState<'AGENTIC_WORKFLOW' | 'STANDARD_RAG'>('AGENTIC_WORKFLOW');
     const [overviewSummary, setOverviewSummary] = useState<string>('');
     const [isLoadingOverview, setIsLoadingOverview] = useState<boolean>(false);
     const [suggestedPrompts, setSuggestedPrompts] = useState<string[]>([]);
-    const [messages, setMessages] = useState<ChatMessageDto[]>([]);
+    const [messages, setMessages] = useState<(ChatMessageDto & { isError?: boolean })[]>([]);
     const [inputPrompt, setInputPrompt] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);
-    const [sessionId, setSessionId] = useState<string | number>(() => `session_${Date.now()}`);
+    const [sessionId, setSessionId] = useState<string | number>(() => paramSessionId || `session_${Date.now()}`);
     const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
     // Global Chat History Sessions (Tổng hợp toàn bộ nhật ký)
     const [chatSessions, setChatSessions] = useState<ChatHistorySession[]>([]);
 
-    // Chat scroll ref
+    // Refs
     const chatEndRef = useRef<HTMLDivElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const lastOverviewKeyRef = useRef<string>('');
+    const selectRequestSeqRef = useRef<number>(0);
+    const askRequestSeqRef = useRef<number>(0);
 
-    // Load global chat history sessions on mount
+    const syncSessionUrlAndStorage = (sid: string | number | null) => {
+        try {
+            if (sid && /^\d+$/.test(sid.toString())) {
+                localStorage.setItem('gemini_drive_active_session_id', sid.toString());
+                const params = new URLSearchParams(searchParams.toString());
+                if (params.get('sessionId') !== sid.toString()) {
+                    params.set('sessionId', sid.toString());
+                    router.replace(`/ai?${params.toString()}`, { scroll: false });
+                }
+            } else {
+                localStorage.removeItem('gemini_drive_active_session_id');
+                const params = new URLSearchParams(searchParams.toString());
+                if (params.has('sessionId')) {
+                    params.delete('sessionId');
+                    const qs = params.toString();
+                    router.replace(qs ? `/ai?${qs}` : '/ai', { scroll: false });
+                }
+            }
+        } catch (e) {}
+    };
+
+    // Load global chat history sessions on mount + restore active session if reloading
     useEffect(() => {
         const fetchHistory = async () => {
             try {
                 const apiSessions = await chatService.listSessions().catch(() => []);
+                let loadedSessions: ChatHistorySession[] = [];
                 if (Array.isArray(apiSessions) && apiSessions.length > 0) {
-                    const mapped: ChatHistorySession[] = apiSessions.map((s) => ({
+                    loadedSessions = apiSessions.map((s) => ({
                         id: s.sessionId.toString(),
                         title: s.title || 'Cuộc trò chuyện',
                         createdAt: s.createdAt || new Date().toISOString(),
@@ -221,21 +255,34 @@ function DriveAiContent() {
                         messages: [],
                         messageCount: s.messageCount || 0,
                     }));
-                    setChatSessions(mapped);
-                    return;
-                }
-                const saved = localStorage.getItem('gemini_drive_chat_sessions_v2');
-                if (saved) {
-                    const parsed = JSON.parse(saved);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                        const valid = parsed.filter((p: any) => !p.id?.toString().startsWith('sample_session_'));
-                        if (valid.length > 0) {
-                            setChatSessions(valid);
-                            return;
+                    setChatSessions(loadedSessions);
+                } else {
+                    const saved = localStorage.getItem('gemini_drive_chat_sessions_v2');
+                    if (saved) {
+                        const parsed = JSON.parse(saved);
+                        if (Array.isArray(parsed) && parsed.length > 0) {
+                            loadedSessions = parsed.filter((p: any) => !p.id?.toString().startsWith('sample_session_'));
+                            setChatSessions(loadedSessions);
                         }
                     }
                 }
-                setChatSessions([]);
+
+                // Restore active session on reload if URL has ?sessionId=... or localStorage has active session (when not explicitly navigating with folder/file)
+                const savedActiveId = typeof window !== 'undefined' ? localStorage.getItem('gemini_drive_active_session_id') : null;
+                const targetSessionId = paramSessionId || (!paramFolderId && !paramFileId ? savedActiveId : null);
+                if (targetSessionId && /^\d+$/.test(targetSessionId)) {
+                    const detail = await chatService.getChatSession(targetSessionId).catch(() => null);
+                    if (detail && Array.isArray(detail.messages)) {
+                        const mapped: ChatMessageDto[] = detail.messages.map((m: any) => ({
+                            id: m.id,
+                            role: (m.role ? m.role.toUpperCase() : 'USER') as any,
+                            content: m.content || '',
+                        }));
+                        setSessionId(targetSessionId);
+                        setMessages(mapped);
+                        syncSessionUrlAndStorage(targetSessionId);
+                    }
+                }
             } catch (e) {
                 console.warn('Failed to load chat history:', e);
                 setChatSessions([]);
@@ -287,29 +334,13 @@ function DriveAiContent() {
                 ]);
                 setAllFiles(filesData);
                 setAllFolders(treeData);
-
-                // Đề xuất các file thực tế từ kho dữ liệu doanh nghiệp của người dùng
-                if (Array.isArray(filesData) && filesData.length > 0) {
-                    let candidates: FileItemDto[] = [];
-                    if (paramFolderId) {
-                        candidates = filesData.filter((f) => f.folderId?.toString() === paramFolderId.toString());
-                    } else if (paramFileId) {
-                        candidates = filesData.filter((f) => f.id?.toString() !== paramFileId.toString());
-                    }
-                    if (candidates.length === 0) {
-                        candidates = [...filesData];
-                    }
-                    setSuggestedFiles(candidates);
-                } else {
-                    setSuggestedFiles([]);
-                }
             } catch (err) {
                 console.warn('Failed to load drive data in AI assistant:', err);
             }
         };
 
         loadDriveData();
-    }, [paramFolderName]);
+    }, [paramFolderId, paramFileId]);
 
     // Generate intelligent AI Overview for the selected source(s)
     useEffect(() => {
@@ -388,17 +419,17 @@ function DriveAiContent() {
         chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, [messages, isGenerating]);
 
-    // Toggle source checked status
-    const handleToggleSource = (id: string | number) => {
+    // Toggle source checked status (match by both type & id to prevent file/folder id collisions)
+    const handleToggleSource = (type: SourceItem['type'], id: string | number) => {
         setSources((prev) =>
-            prev.map((s) => (s.id.toString() === id.toString() ? { ...s, checked: !s.checked } : s))
+            prev.map((s) => (s.type === type && s.id.toString() === id.toString() ? { ...s, checked: !s.checked } : s))
         );
     };
 
     // Add suggested file to active sources
     const handleAddSuggestedSource = (file: FileItemDto) => {
         const fileIdStr = file.id.toString();
-        if (sources.some((s) => s.id.toString() === fileIdStr)) {
+        if (sources.some((s) => s.type === 'file' && s.id.toString() === fileIdStr)) {
             toast('Nguồn này đã có trong danh sách của bạn');
             return;
         }
@@ -413,14 +444,13 @@ function DriveAiContent() {
         };
 
         setSources((prev) => [...prev, newSource]);
-        setSuggestedFiles((prev) => prev.filter((f) => f.id.toString() !== fileIdStr));
         toast.success(`Đã thêm "${file.name}" vào nguồn`);
     };
 
     // Remove source
-    const handleRemoveSource = (id: string | number, e: React.MouseEvent) => {
+    const handleRemoveSource = (type: SourceItem['type'], id: string | number, e: React.MouseEvent) => {
         e.stopPropagation();
-        setSources((prev) => prev.filter((s) => s.id.toString() !== id.toString()));
+        setSources((prev) => prev.filter((s) => !(s.type === type && s.id.toString() === id.toString())));
     };
 
     // Save conversation to global history
@@ -470,15 +500,20 @@ function DriveAiContent() {
     // Start a new chat session
     const handleStartNewChat = () => {
         const newId = `session_${Date.now()}`;
+        askRequestSeqRef.current += 1;
+        setIsGenerating(false);
         setSessionId(newId);
         setMessages([]);
         setInputPrompt('');
+        syncSessionUrlAndStorage(null);
         toast.success('Đã bắt đầu cuộc trò chuyện mới');
     };
 
-    // Load an existing session from history
+    // Load an existing session from history (with race condition guard)
     const handleSelectHistorySession = async (session: ChatHistorySession) => {
+        const seq = ++selectRequestSeqRef.current;
         setSessionId(session.id);
+        syncSessionUrlAndStorage(session.id);
         if (session.messages && session.messages.length > 0) {
             setMessages(session.messages);
         } else {
@@ -487,6 +522,7 @@ function DriveAiContent() {
 
         try {
             const detail = await chatService.getChatSession(session.id);
+            if (seq !== selectRequestSeqRef.current) return;
             if (detail && Array.isArray(detail.messages)) {
                 const mapped: ChatMessageDto[] = detail.messages.map((m: any) => ({
                     id: m.id,
@@ -525,6 +561,8 @@ function DriveAiContent() {
         if (sessionId.toString() === id) {
             setSessionId(`session_${Date.now()}`);
             setMessages([]);
+            syncSessionUrlAndStorage(null);
+            syncSessionUrlAndStorage(null);
         }
         toast.success('Đã xóa phiên khỏi nhật ký');
     };
@@ -544,6 +582,7 @@ function DriveAiContent() {
             }
             setSessionId(`session_${Date.now()}`);
             setMessages([]);
+            syncSessionUrlAndStorage(null);
             toast.success('Đã xóa toàn bộ nhật ký hỏi đáp');
         }
     };
@@ -581,12 +620,15 @@ function DriveAiContent() {
         const activeFileId = activeFileIds[0];
         const activeFolderId = activeFolderIds[0];
 
+        const reqSeq = ++askRequestSeqRef.current;
         try {
-            // Nạp toàn bộ lịch sử hội thoại trước câu hỏi hiện tại
-            const historyPayload = messages.map((m) => ({
-                role: m.role.toUpperCase(),
-                content: m.content,
-            }));
+            // Nạp toàn bộ lịch sử hội thoại hợp lệ trước câu hỏi hiện tại (loại trừ tin nhắn lỗi)
+            const historyPayload = messages
+                .filter((m) => !m.isError)
+                .map((m) => ({
+                    role: m.role.toUpperCase(),
+                    content: m.content,
+                }));
 
             const askReq: ChatAskRequest = {
                 sessionId: sessionId,
@@ -601,11 +643,15 @@ function DriveAiContent() {
             };
 
             const res = await chatService.ask(askReq);
+            if (reqSeq !== askRequestSeqRef.current) return;
 
-            // Cập nhật lại sessionId từ Backend để các câu hỏi tiếp theo kế thừa phiên trò chuyện này
+            // Cập nhật lại sessionId từ Backend & đồng bộ lên URL để F5 không bị mất phiên
             const returnedSessionId = (res as any).id || (res.sessionId ? res.sessionId.toString() : null);
             if (returnedSessionId && returnedSessionId !== sessionId.toString()) {
                 setSessionId(returnedSessionId);
+            }
+            if (returnedSessionId) {
+                syncSessionUrlAndStorage(returnedSessionId);
             }
 
             const aiMsg: ChatMessageDto = {
@@ -616,9 +662,20 @@ function DriveAiContent() {
             setMessages(finalMsgs);
             saveConversationToHistory(query, finalMsgs, returnedSessionId || sessionId);
         } catch (err: any) {
+            if (reqSeq !== askRequestSeqRef.current) return;
             console.error('Backend chat API failed:', err);
-            const status = err?.response?.status;
+            let status = err?.response?.status;
             let displayMessage = err?.response?.data?.message || err?.message;
+
+            if (err instanceof Response) {
+                status = err.status;
+                try {
+                    const errBody = await err.json();
+                    displayMessage = errBody?.message || errBody?.detail || errBody?.error || err.statusText;
+                } catch {
+                    displayMessage = err.statusText;
+                }
+            }
 
             if (status === 403 || (displayMessage && displayMessage.toLowerCase().includes('quyền'))) {
                 displayMessage = '⚠️ **Từ chối truy cập (403 Forbidden):** Bạn không có quyền truy cập hoặc tra cứu nội dung từ tài liệu này qua AI.';
@@ -628,15 +685,17 @@ function DriveAiContent() {
                 displayMessage = `⚠️ **Lỗi:** ${displayMessage}`;
             }
 
-            const aiMsg: ChatMessageDto = {
+            const aiMsg: ChatMessageDto & { isError?: boolean } = {
                 role: 'ASSISTANT',
                 content: displayMessage,
+                isError: true,
             };
             const finalMsgs = [...currentMessagesWithUser, aiMsg];
             setMessages(finalMsgs);
-            saveConversationToHistory(query, finalMsgs);
         } finally {
-            setIsGenerating(false);
+            if (reqSeq === askRequestSeqRef.current) {
+                setIsGenerating(false);
+            }
         }
     };
 
@@ -745,8 +804,8 @@ function DriveAiContent() {
                                 <div className="space-y-1.5">
                                     {sources.map((s) => (
                                         <div
-                                            key={s.id}
-                                            onClick={() => handleToggleSource(s.id)}
+                                            key={`${s.type}:${s.id}`}
+                                            onClick={() => handleToggleSource(s.type, s.id)}
                                             className={`flex items-center justify-between p-2 rounded-xl text-xs transition cursor-pointer group ${
                                                 s.checked
                                                     ? 'bg-blue-50/60 dark:bg-blue-950/30 text-gray-800 dark:text-slate-100 font-medium'
@@ -757,7 +816,7 @@ function DriveAiContent() {
                                                 <input
                                                     type="checkbox"
                                                     checked={s.checked}
-                                                    onChange={() => handleToggleSource(s.id)}
+                                                    onChange={() => handleToggleSource(s.type, s.id)}
                                                     onClick={(e) => e.stopPropagation()}
                                                     className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 cursor-pointer accent-[#0b57d0]"
                                                 />
@@ -775,7 +834,7 @@ function DriveAiContent() {
 
                                             <button
                                                 type="button"
-                                                onClick={(e) => handleRemoveSource(s.id, e)}
+                                                onClick={(e) => handleRemoveSource(s.type, s.id, e)}
                                                 className="opacity-0 group-hover:opacity-100 p-1 hover:bg-gray-200 dark:hover:bg-slate-700 rounded-full text-gray-400 hover:text-gray-600 transition"
                                                 title="Bỏ nguồn"
                                             >
@@ -911,7 +970,7 @@ function DriveAiContent() {
                                     {copiedIndex === 999 ? (
                                         <Check className="w-3.5 h-3.5 text-emerald-600" />
                                     ) : (
-                                        <MoreVertical className="w-3.5 h-3.5" />
+                                        <Copy className="w-3.5 h-3.5" />
                                     )}
                                 </button>
                             </div>
@@ -978,7 +1037,7 @@ function DriveAiContent() {
                                                             components={{
                                                                 a: ({ node, href, children, ...props }: any) => {
                                                                     const isFileLink = href && (href.includes('fileId=') || href.startsWith('/files'));
-                                                                    const fileIdMatch = href ? href.match(/fileId=(\d+)/) : null;
+                                                                    const fileIdMatch = href ? href.match(/fileId=([^&]+)/) : null;
                                                                     const fileId = fileIdMatch ? fileIdMatch[1] : null;
 
                                                                     if (isFileLink && fileId) {
@@ -1143,7 +1202,11 @@ function DriveAiContent() {
                                     ref={textareaRef}
                                     rows={1}
                                     value={inputPrompt}
-                                    onChange={(e) => setInputPrompt(e.target.value)}
+                                    onChange={(e) => {
+                                        setInputPrompt(e.target.value);
+                                        e.target.style.height = 'auto';
+                                        e.target.style.height = `${Math.min(e.target.scrollHeight, 128)}px`;
+                                    }}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter' && !e.shiftKey) {
                                             e.preventDefault();
@@ -1181,10 +1244,7 @@ function DriveAiContent() {
 
                             {/* Centered disclaimer footer */}
                             <p className="text-center text-[10.5px] text-gray-500 dark:text-slate-400 mt-2">
-                                Gemini trong Workspace có thể mắc sai sót.{' '}
-                                <span className="underline hover:text-gray-700 cursor-pointer">
-                                    Tìm hiểu thêm
-                                </span>
+                                Gemini trong Workspace có thể mắc sai sót. Hãy kiểm chứng thông tin quan trọng từ tài liệu gốc.
                             </p>
                         </div>
                     </div>
@@ -1264,7 +1324,7 @@ function DriveAiContent() {
                                 .filter((folder) => !sourceSearchQuery.trim() || folder.name?.toLowerCase().includes(sourceSearchQuery.trim().toLowerCase()))
                                 .slice(0, 30)
                                 .map((folder) => {
-                                const isAdded = sources.some((s) => s.id.toString() === folder.id.toString());
+                                const isAdded = sources.some((s) => s.type === 'folder' && s.id.toString() === folder.id.toString());
                                 return (
                                     <div
                                         key={`folder_${folder.id}`}
@@ -1307,7 +1367,7 @@ function DriveAiContent() {
                                 .filter((file) => !sourceSearchQuery.trim() || file.name?.toLowerCase().includes(sourceSearchQuery.trim().toLowerCase()))
                                 .slice(0, 50)
                                 .map((file) => {
-                                const isAdded = sources.some((s) => s.id.toString() === file.id.toString());
+                                const isAdded = sources.some((s) => s.type === 'file' && s.id.toString() === file.id.toString());
                                 return (
                                     <div
                                         key={file.id}

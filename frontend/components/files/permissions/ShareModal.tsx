@@ -71,24 +71,61 @@ export default function ShareModal({
     const [departments, setDepartments] = useState<DepartmentDto[]>([]);
     const [users, setUsers] = useState<UserDto[]>([]);
     const [owner, setOwner] = useState<any>(null);
+    const [hasExplicitOwner, setHasExplicitOwner] = useState(false);
+    const [hasManualOwnerTransfer, setHasManualOwnerTransfer] = useState(false);
     const [canManageOwner, setCanManageOwner] = useState(false);
     const [ownerSearchQuery, setOwnerSearchQuery] = useState('');
-
-    const isCurrentUserOwner = useMemo(() => {
-        try {
-            const stored = localStorage.getItem('user');
-            if (stored && owner) {
-                const u = JSON.parse(stored);
-                return String(u.id) === String(owner.id) || (u.email && owner.email && u.email.toLowerCase() === owner.email.toLowerCase());
-            }
-        } catch (e) {}
-        return false;
-    }, [owner]);
 
     const [scope, setScope] = useState<AccessScope>('Hạn chế');
     const [generalRole, setGeneralRole] = useState<'VIEWER' | 'EDITOR'>('VIEWER');
     const [directDepts, setDirectDepts] = useState<SelectedDept[]>([]);
     const [directUsers, setDirectUsers] = useState<SelectedUser[]>([]);
+
+    const defaultDeptManager = useMemo(() => {
+        if (isFile || directDepts.length === 0) return null;
+        for (const d of directDepts) {
+            const fullDept = departments.find((dept) => String(dept.id) === String(d.id));
+            const manager = fullDept?.members?.find(
+                (m) => m.role === 'Quản lý' || m.role === 'MANAGER'
+            );
+            if (manager) {
+                const matchedUser = users.find((u) => String(u.id) === String(manager.userId));
+                return {
+                    id: manager.userId,
+                    name: matchedUser?.name || manager.name,
+                    email: matchedUser?.email || manager.email,
+                    avatarUrl: matchedUser?.avatarUrl,
+                    role: 'MANAGER',
+                };
+            }
+        }
+        return null;
+    }, [isFile, directDepts, departments, users]);
+
+    const displayedOwner = useMemo(() => {
+        if (isFile) return owner;
+        if (directDepts.length === 0) return null;
+        if (hasManualOwnerTransfer || hasExplicitOwner) return owner;
+        if (owner && owner.id !== 'owner') {
+            const matchedOwner = users.find((u) => String(u.id) === String(owner.id));
+            const isOwnerAdmin = matchedOwner?.role === 'ADMIN' || owner.role === 'ADMIN';
+            if (!isOwnerAdmin) {
+                return owner;
+            }
+        }
+        return defaultDeptManager;
+    }, [isFile, owner, directDepts.length, hasManualOwnerTransfer, hasExplicitOwner, users, defaultDeptManager]);
+
+    const isCurrentUserOwner = useMemo(() => {
+        try {
+            const stored = localStorage.getItem('user');
+            if (stored && displayedOwner) {
+                const u = JSON.parse(stored);
+                return String(u.id) === String(displayedOwner.id) || (u.email && displayedOwner.email && u.email.toLowerCase() === displayedOwner.email.toLowerCase());
+            }
+        } catch (e) {}
+        return false;
+    }, [displayedOwner]);
 
     const deptMemberUserIds = useMemo(() => {
         const ids = new Set<string>();
@@ -102,8 +139,10 @@ export default function ShareModal({
     // Lưu các override cá nhân cho thành viên trong phòng ban: userId -> 'INHERIT' | 'EDITOR' | 'VIEWER' | 'DENY'
     const [memberOverrides, setMemberOverrides] = useState<Record<string, 'INHERIT' | 'EDITOR' | 'VIEWER' | 'DENY'>>({});
 
-    // Trạng thái mở rộng danh sách thành viên của phòng ban
-    const [expandedDeptIds, setExpandedDeptIds] = useState<Record<string, boolean>>({});
+    // Trạng thái mở rộng danh sách thành viên của phòng ban (hiển thị panel bên trái)
+    const [activeLeftDeptId, setActiveLeftDeptId] = useState<string | null>(null);
+    // Trạng thái mở panel chọn Chủ sở hữu bên phải (độc lập với dropdown)
+    const [isOwnerPickerOpen, setIsOwnerPickerOpen] = useState(false);
 
     // Tìm kiếm thêm người/phòng ban
     const [searchQuery, setSearchQuery] = useState('');
@@ -132,6 +171,10 @@ export default function ShareModal({
     const loadData = useCallback(async () => {
         if (!isOpen || !targetId) return;
         setIsLoading(true);
+        setHasExplicitOwner(false);
+        setHasManualOwnerTransfer(false);
+        setActiveLeftDeptId(null);
+        setIsOwnerPickerOpen(false);
         try {
             const [deptsData, usersData] = await Promise.all([
                 departmentService.getDepartments().catch(() => []),
@@ -172,6 +215,7 @@ export default function ShareModal({
                 if (fileDetail?.visibility === 'COMPANY') setScope('Toàn công ty');
                 else if (fileDetail?.visibility === 'PRIVATE') setScope('Riêng tư');
                 else setScope('Hạn chế');
+                setGeneralRole((fileDetail as any)?.generalRole === 'EDITOR' ? 'EDITOR' : 'VIEWER');
 
                 const depts: SelectedDept[] = [];
                 const uList: SelectedUser[] = [];
@@ -195,10 +239,11 @@ export default function ShareModal({
                             id: p.subjectId,
                             name: u ? u.name : p.subjectName || 'Người dùng',
                             email: u ? u.email : p.subjectDetail || '',
+                            avatarUrl: (p as any).subjectAvatarUrl || u?.avatarUrl || '',
                             level: p.level as any,
                             isInherited: p.inherited,
                             inheritedFromName: p.inheritedFromName,
-                        });
+                        } as any);
                     }
                 });
                 setDirectDepts(depts);
@@ -210,22 +255,27 @@ export default function ShareModal({
                     forderService.getFolderPermissions(String(targetId)).catch(() => []),
                 ]);
 
+                setHasExplicitOwner(Boolean((folderData as any)?.hasExplicitOwner));
                 if (folderData?.ownerName || folderData?.ownerEmail) {
+                    const matchedFolderOwner = usersData.find((u) => String(u.id) === String(folderData.ownerId));
                     setOwner({
                         id: folderData.ownerId || 'owner',
                         name: folderData.ownerName || 'Chủ sở hữu',
                         email: folderData.ownerEmail || '',
-                        role: 'USER',
+                        avatarUrl: (folderData as any).ownerAvatarUrl || matchedFolderOwner?.avatarUrl || '',
+                        role: matchedFolderOwner?.role || 'USER',
                     });
                 } else if (folderData?.createdBy) {
+                    const matchedCreator = usersData.find((u) => String(u.id) === String(folderData.createdBy.id));
                     setOwner({
                         id: folderData.createdBy.id,
                         name: folderData.createdBy.name,
                         email: folderData.createdBy.email,
-                        role: 'USER',
+                        avatarUrl: folderData.createdBy.avatarUrl || matchedCreator?.avatarUrl || '',
+                        role: matchedCreator?.role || 'USER',
                     });
-                } else if (usersData.length > 0) {
-                    setOwner(usersData[0]);
+                } else {
+                    setOwner(null);
                 }
 
                 let isAuthorizedToManageOwner = false;
@@ -247,6 +297,7 @@ export default function ShareModal({
                 if (folderData?.accessScope === 'COMPANY_WIDE') setScope('Toàn công ty');
                 else if (folderData?.accessScope === 'PRIVATE') setScope('Riêng tư');
                 else setScope('Hạn chế');
+                setGeneralRole(folderData?.generalRole === 'EDITOR' ? 'EDITOR' : 'VIEWER');
 
                 const depts: SelectedDept[] = [];
                 const uList: SelectedUser[] = [];
@@ -270,10 +321,11 @@ export default function ShareModal({
                             id: p.subjectId,
                             name: u ? u.name : p.subjectName || 'Người dùng',
                             email: u ? u.email : p.subjectDetail || '',
+                            avatarUrl: (p as any).subjectAvatarUrl || u?.avatarUrl || '',
                             level: p.level as any,
                             isInherited: p.inherited,
                             inheritedFromName: p.inheritedFromName,
-                        });
+                        } as any);
                     }
                 });
                 setDirectDepts(depts);
@@ -303,11 +355,11 @@ export default function ShareModal({
 
         const filteredUsers = users
             .filter((u) => u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q))
-            .filter((u) => !owner || String(u.id) !== String(owner.id))
+            .filter((u) => !displayedOwner || String(u.id) !== String(displayedOwner.id))
             .filter((u) => !directUsers.some((item) => String(item.id) === String(u.id)));
 
         return { depts: filteredDepts, users: filteredUsers };
-    }, [searchQuery, departments, users, directDepts, directUsers, owner]);
+    }, [searchQuery, departments, users, directDepts, directUsers, displayedOwner]);
 
     const handleAddDepartment = (dept: DepartmentDto) => {
         setDirectDepts((prev) => [
@@ -342,7 +394,16 @@ export default function ShareModal({
     };
 
     const handleRemoveDepartment = (deptId: string | number) => {
-        setDirectDepts((prev) => prev.filter((d) => String(d.id) !== String(deptId)));
+        if (activeLeftDeptId === String(deptId)) {
+            setActiveLeftDeptId(null);
+        }
+        setDirectDepts((prev) => {
+            const next = prev.filter((d) => String(d.id) !== String(deptId));
+            if (next.length === 0) {
+                setHasManualOwnerTransfer(false);
+            }
+            return next;
+        });
         const dept = departments.find((d) => String(d.id) === String(deptId));
         if (dept?.members) {
             setMemberOverrides((prev) => {
@@ -415,10 +476,8 @@ export default function ShareModal({
     };
 
     const toggleDeptExpand = (deptId: string | number) => {
-        setExpandedDeptIds((prev) => ({
-            ...prev,
-            [String(deptId)]: !prev[String(deptId)],
-        }));
+        const key = String(deptId);
+        setActiveLeftDeptId((prev) => (prev === key ? null : key));
     };
 
     const handleCopyLink = () => {
@@ -438,7 +497,8 @@ export default function ShareModal({
             toast.error('Bạn không có quyền chuyển quyền sở hữu của thư mục này!');
             return;
         }
-        const oldOwner = owner;
+        const oldOwner = displayedOwner;
+        setHasManualOwnerTransfer(true);
         setOwner({
             id: newUser.id,
             name: newUser.name,
@@ -464,6 +524,7 @@ export default function ShareModal({
         // Xóa newUser khỏi directUsers (vì đã là owner)
         setDirectUsers((prev) => prev.filter((u) => String(u.id) !== String(newUser.id)));
         setOpenDropdownId(null);
+        setIsOwnerPickerOpen(false);
         toast.success(`Đã chọn "${newUser.name}" làm Chủ sở hữu mới`);
     };
 
@@ -517,6 +578,7 @@ export default function ShareModal({
 
                 await fileManagementService.updateFilePermissions(Number(targetId), {
                     visibility: fileVisibility,
+                    generalRole: scope === 'Toàn công ty' ? generalRole : 'VIEWER',
                     permissions: permissionsPayload.map((p) => ({
                         subjectType: p.subjectType,
                         subjectId: Number(p.subjectId),
@@ -526,7 +588,8 @@ export default function ShareModal({
             } else {
                 await forderService.updateFolderPermissions(String(targetId), {
                     accessScope: backendScope,
-                    ownerId: owner?.id && !isNaN(Number(owner.id)) ? Number(owner.id) : undefined,
+                    generalRole: scope === 'Toàn công ty' ? generalRole : 'VIEWER',
+                    ownerId: displayedOwner?.id && !isNaN(Number(displayedOwner.id)) ? Number(displayedOwner.id) : undefined,
                     permissions: permissionsPayload.map((p) => ({
                         subjectType: p.subjectType,
                         subjectId: Number(p.subjectId),
@@ -554,8 +617,177 @@ export default function ShareModal({
             onClick={onClose}
         >
             <div
-                className="w-full max-w-[512px] bg-white dark:bg-[#1E1F20] rounded-[12px] shadow-[0_4px_24px_rgba(0,0,0,0.18)] flex flex-col text-[#1F1F1F] dark:text-[#E3E3E3] transition-all"
+                className="flex items-stretch justify-center max-w-[95vw] transition-all duration-300 ease-out"
                 onClick={(e) => e.stopPropagation()}
+            >
+            {/* Panel mở rộng bên trái để xem & chỉnh quyền từng thành viên trong phòng ban */}
+            {(() => {
+                const activeDept = activeLeftDeptId
+                    ? directDepts.find((d) => String(d.id) === String(activeLeftDeptId))
+                    : null;
+                const fullActiveDept = activeDept
+                    ? departments.find((d) => String(d.id) === String(activeDept.id))
+                    : null;
+                const leftDeptMembers = fullActiveDept?.members || [];
+                const isLeftOpen = !!activeDept;
+
+                return (
+                    <div
+                        className={`transition-all duration-300 ease-out overflow-hidden shrink-0 flex ${
+                            isLeftOpen
+                                ? 'w-[340px] opacity-100 mr-3'
+                                : 'w-0 opacity-0 mr-0 pointer-events-none'
+                        }`}
+                    >
+                        <div className="w-[340px] bg-white dark:bg-[#1E1F20] rounded-[12px] shadow-[0_4px_24px_rgba(0,0,0,0.18)] border border-gray-100 dark:border-slate-700/80 flex flex-col max-h-[540px] text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3]">
+                            <div className="px-4 pt-4 pb-3 border-b border-gray-100 dark:border-slate-800 shrink-0 flex items-center justify-between">
+                                <div className="min-w-0">
+                                    <div className="text-[14px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
+                                        Thành viên {activeDept?.name || ''}
+                                    </div>
+                                    <div className="text-[11.5px] font-normal text-[#444746] dark:text-slate-400">
+                                        {leftDeptMembers.length} thành viên • Quyền mặc định: {activeDept?.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'}
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveLeftDeptId(null)}
+                                    className="w-7 h-7 flex items-center justify-center rounded-full text-[#444746] dark:text-slate-400 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition cursor-pointer shrink-0 ml-2"
+                                    title="Đóng"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            <div className="flex-1 overflow-y-auto py-2 px-2 space-y-1">
+                                {leftDeptMembers.length === 0 ? (
+                                    <div className="px-3 py-8 text-center text-xs text-[#444746] dark:text-slate-400">
+                                        Không có thành viên nào khác trong phòng ban này
+                                    </div>
+                                ) : (
+                                    leftDeptMembers.map((member) => {
+                                        const currentOverride = memberOverrides[String(member.userId)] || 'INHERIT';
+                                        const memberDropdownKey = `member-${member.userId}`;
+                                        const matchedUser = users.find((u) => String(u.id) === String(member.userId));
+
+                                        let roleLabel = activeDept?.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem';
+                                        if (currentOverride === 'EDITOR') roleLabel = 'Chỉnh sửa';
+                                        if (currentOverride === 'VIEWER') roleLabel = 'Xem';
+                                        if (currentOverride === 'DENY') roleLabel = 'Xóa';
+
+                                        const isMemberOwner = displayedOwner && String(displayedOwner.id) === String(member.userId);
+
+                                        return (
+                                            <div
+                                                key={member.userId}
+                                                className={`flex items-center justify-between px-2.5 py-2 rounded-[8px] transition ${
+                                                    !isMemberOwner && currentOverride === 'DENY'
+                                                        ? 'bg-red-50/60 dark:bg-red-950/20'
+                                                        : 'hover:bg-[#F0F4F9]/70 dark:hover:bg-slate-800/50'
+                                                }`}
+                                            >
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <UserAvatar
+                                                        name={member.name}
+                                                        email={member.email}
+                                                        avatarUrl={(member as any).avatarUrl || matchedUser?.avatarUrl}
+                                                        size="md"
+                                                    />
+                                                    <div className="min-w-0">
+                                                        <div className={`truncate font-normal text-[13px] ${!isMemberOwner && currentOverride === 'DENY' ? 'line-through text-red-600 dark:text-red-400' : 'text-[#1F1F1F] dark:text-[#E3E3E3]'}`}>
+                                                            {member.name}
+                                                        </div>
+                                                        <div className="truncate font-normal text-[11.5px] text-[#444746] dark:text-slate-400">
+                                                            {member.email}
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {isMemberOwner ? (
+                                                    <span className="shrink-0 ml-2 px-2 py-1 text-[12px] text-[#0B57D0] dark:text-[#7CBBF3] font-normal">
+                                                        Chủ sở hữu
+                                                    </span>
+                                                ) : (
+                                                <div className="relative shrink-0 ml-2" data-dropdown-container>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setOpenDropdownId(openDropdownId === memberDropdownKey ? null : memberDropdownKey)}
+                                                        className={`h-[30px] px-2.5 rounded-[6px] text-[12.5px] font-normal flex items-center gap-1 transition cursor-pointer ${
+                                                            currentOverride === 'DENY'
+                                                                ? 'text-red-600 bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:text-red-400'
+                                                                : 'text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-white dark:hover:bg-slate-700 border border-transparent hover:border-gray-200 dark:hover:border-slate-600'
+                                                        }`}
+                                                    >
+                                                        <span>{roleLabel}</span>
+                                                        <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                                                    </button>
+
+                                                    {openDropdownId === memberDropdownKey && (
+                                                        <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[6px] shadow-[0_4px_12px_rgba(0,0,0,0.18)] border border-gray-100 dark:border-slate-700 py-1.5 z-[70] w-40 animate-in fade-in duration-100">
+                                                            {activeDept?.level === 'VIEWER' ? (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleMemberOverride(member.userId, 'INHERIT')}
+                                                                        className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] font-normal hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
+                                                                    >
+                                                                        <span>Xem</span>
+                                                                        {(currentOverride === 'INHERIT' || currentOverride === 'VIEWER') && <Check className="w-4 h-4 text-[#0B57D0]" />}
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleMemberOverride(member.userId, 'EDITOR')}
+                                                                        className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] font-normal hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
+                                                                    >
+                                                                        <span>Chỉnh sửa</span>
+                                                                        {currentOverride === 'EDITOR' && <Check className="w-4 h-4 text-[#0B57D0]" />}
+                                                                    </button>
+                                                                </>
+                                                            ) : (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleMemberOverride(member.userId, 'INHERIT')}
+                                                                        className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] font-normal hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
+                                                                    >
+                                                                        <span>Chỉnh sửa</span>
+                                                                        {(currentOverride === 'INHERIT' || currentOverride === 'EDITOR') && <Check className="w-4 h-4 text-[#0B57D0]" />}
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleMemberOverride(member.userId, 'VIEWER')}
+                                                                        className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] font-normal hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
+                                                                    >
+                                                                        <span>Xem</span>
+                                                                        {currentOverride === 'VIEWER' && <Check className="w-4 h-4 text-[#0B57D0]" />}
+                                                                    </button>
+                                                                </>
+                                                            )}
+
+                                                            <div className="border-t border-gray-100 dark:border-slate-700 my-1" />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleMemberOverride(member.userId, 'DENY')}
+                                                                className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] font-normal hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 cursor-pointer"
+                                                            >
+                                                                <span>Xóa</span>
+                                                                {currentOverride === 'DENY' && <Check className="w-4 h-4 text-red-600" />}
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
+            <div
+                className="w-[512px] max-w-full bg-white dark:bg-[#1E1F20] rounded-[12px] shadow-[0_4px_24px_rgba(0,0,0,0.18)] flex flex-col text-[#1F1F1F] dark:text-[#E3E3E3] transition-all duration-300 shrink-0"
             >
                 {/* 1. Header Google Drive Chuẩn (text-[22px] font-normal) */}
                 <div className="px-6 pt-5 pb-3 flex items-center justify-between">
@@ -687,32 +919,48 @@ export default function ShareModal({
                         ) : (
                             <div className="space-y-3.5">
                                 {/* Chủ sở hữu */}
-                                {owner && (
+                                {(displayedOwner || (!isFile && directDepts.length > 0)) && (
                                     <div className="flex items-center justify-between py-0.5">
-                                        <div className="flex items-center gap-3 min-w-0">
-                                            <UserAvatar
-                                                name={owner.name}
-                                                email={owner.email}
-                                                avatarUrl={owner.avatarUrl}
-                                                isCurrentUser={isCurrentUserOwner}
-                                                size="lg"
-                                            />
-                                            <div className="min-w-0">
-                                                <div className="flex items-center gap-1.5">
-                                                    <span className="text-[13.5px] text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
-                                                        {owner.name}
-                                                    </span>
-                                                    {isCurrentUserOwner && (
-                                                        <span className="text-[13px] text-[#444746] dark:text-slate-400 font-normal">
-                                                            (you)
+                                        {displayedOwner ? (
+                                            <div className="flex items-center gap-3 min-w-0">
+                                                <UserAvatar
+                                                    name={displayedOwner.name}
+                                                    email={displayedOwner.email}
+                                                    avatarUrl={displayedOwner.avatarUrl}
+                                                    isCurrentUser={isCurrentUserOwner}
+                                                    size="lg"
+                                                />
+                                                <div className="min-w-0">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-[13.5px] text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
+                                                            {displayedOwner.name}
                                                         </span>
-                                                    )}
-                                                </div>
-                                                <div className="text-[12px] text-[#444746] dark:text-slate-400 truncate">
-                                                    {owner.email}
+                                                        {isCurrentUserOwner && (
+                                                            <span className="text-[13px] text-[#444746] dark:text-slate-400 font-normal">
+                                                                (you)
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="text-[12px] text-[#444746] dark:text-slate-400 truncate">
+                                                        {displayedOwner.email}
+                                                    </div>
                                                 </div>
                                             </div>
-                                        </div>
+                                        ) : (
+                                            <div className="flex items-center gap-3 min-w-0">
+                                                <div className="w-9 h-9 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center shrink-0">
+                                                    <Crown className="w-4 h-4 text-[#444746] dark:text-slate-400" />
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <div className="text-[13.5px] text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
+                                                        Chưa có chủ sở hữu
+                                                    </div>
+                                                    <div className="text-[12px] text-[#444746] dark:text-slate-400 truncate">
+                                                        Chọn chủ sở hữu cho bộ phận
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
                                         
                                         {!isFile && canManageOwner ? (
                                             <div className="relative shrink-0" data-dropdown-container>
@@ -720,128 +968,18 @@ export default function ShareModal({
                                                     type="button"
                                                     onClick={() => {
                                                         setOwnerSearchQuery('');
-                                                        setOpenDropdownId(openDropdownId === 'owner-picker' ? null : 'owner-picker');
+                                                        setIsOwnerPickerOpen((prev) => !prev);
                                                     }}
-                                                    className="flex items-center gap-1 px-2.5 py-1 rounded-[4px] hover:bg-[#F0F4F9] dark:hover:bg-slate-800 text-[13.5px] text-[#0B57D0] dark:text-[#7CBBF3] font-medium transition cursor-pointer select-none"
+                                                    className={`flex items-center gap-1 px-2.5 py-1 rounded-[4px] text-[13.5px] font-medium transition cursor-pointer select-none ${
+                                                        isOwnerPickerOpen
+                                                            ? 'bg-[#E8F0FE] dark:bg-blue-950/60 text-[#0B57D0] dark:text-[#7CBBF3]'
+                                                            : 'hover:bg-[#F0F4F9] dark:hover:bg-slate-800 text-[#0B57D0] dark:text-[#7CBBF3]'
+                                                    }`}
                                                     title="Chuyển quyền sở hữu thư mục"
                                                 >
-                                                    <span>Chủ sở hữu</span>
-                                                    <ChevronDown className="w-4 h-4 text-[#0B57D0] dark:text-[#7CBBF3]" />
+                                                    <span>{displayedOwner ? 'Chủ sở hữu' : 'Chọn chủ sở hữu'}</span>
+                                                    <ChevronDown className={`w-4 h-4 text-[#0B57D0] dark:text-[#7CBBF3] transition-transform duration-200 ${isOwnerPickerOpen ? '-rotate-90' : ''}`} />
                                                 </button>
-
-                                                {openDropdownId === 'owner-picker' && (
-                                                    <div className="absolute right-0 top-full mt-1 w-72 bg-white dark:bg-[#282A2C] rounded-[8px] shadow-[0_4px_16px_rgba(0,0,0,0.2)] border border-gray-200 dark:border-slate-700 py-1.5 z-[70] text-[13px] animate-in fade-in zoom-in-95 duration-100">
-                                                        <div className="px-3 py-1.5 border-b border-gray-100 dark:border-slate-700">
-                                                            <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-1.5">
-                                                                Chọn Chủ sở hữu mới
-                                                            </div>
-                                                            <div className="relative">
-                                                                <input
-                                                                    type="text"
-                                                                    value={ownerSearchQuery}
-                                                                    onChange={(e) => setOwnerSearchQuery(e.target.value)}
-                                                                    placeholder="Tìm nhân viên..."
-                                                                    className="w-full pl-7 pr-2.5 py-1 bg-gray-100 dark:bg-slate-800 rounded text-xs border border-transparent focus:border-blue-500 focus:bg-white dark:focus:bg-slate-900 outline-none transition"
-                                                                    autoFocus
-                                                                />
-                                                                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2 top-2" />
-                                                            </div>
-                                                        </div>
-                                                        <div className="max-h-60 overflow-y-auto py-1 divide-y divide-gray-100 dark:divide-slate-800">
-                                                            {(() => {
-                                                                const deptName = directDepts[0]?.name || 'Bộ phận';
-                                                                const q = ownerSearchQuery.toLowerCase().trim();
-                                                                const deptUsers = users
-                                                                    .filter((u) => deptMemberUserIds.has(String(u.id)))
-                                                                    .filter((u) => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-                                                                const otherUsers = users
-                                                                    .filter((u) => !deptMemberUserIds.has(String(u.id)))
-                                                                    .filter((u) => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
-
-                                                                return (
-                                                                    <>
-                                                                        {deptUsers.length > 0 && (
-                                                                            <div className="py-1">
-                                                                                <div className="px-3 py-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-950/20 uppercase tracking-wider flex items-center justify-between">
-                                                                                    <span>Thành viên {deptName}</span>
-                                                                                    <span className="text-[10px] font-normal lowercase">({deptUsers.length} người)</span>
-                                                                                </div>
-                                                                                {deptUsers.map((u) => {
-                                                                                    const isCurrentOwner = owner && String(owner.id) === String(u.id);
-                                                                                    return (
-                                                                                        <button
-                                                                                            key={u.id}
-                                                                                            type="button"
-                                                                                            onClick={() => handleTransferOwner(u)}
-                                                                                            className={`w-full px-3 py-2 flex items-center justify-between text-left hover:bg-[#F0F4F9] dark:hover:bg-slate-700/80 transition cursor-pointer ${
-                                                                                                isCurrentOwner ? 'bg-blue-50/70 dark:bg-blue-950/40 text-blue-600 font-medium' : 'text-[#1F1F1F] dark:text-[#E3E3E3]'
-                                                                                            }`}
-                                                                                        >
-                                                                                            <div className="flex items-center gap-2.5 min-w-0">
-                                                                                                <UserAvatar
-                                                                                                    name={u.name}
-                                                                                                    email={u.email}
-                                                                                                    avatarUrl={u.avatarUrl}
-                                                                                                    size="md"
-                                                                                                />
-                                                                                                <div className="min-w-0">
-                                                                                                    <div className="truncate font-medium text-[12.5px]">{u.name}</div>
-                                                                                                    <div className="truncate text-[11px] text-[#444746] dark:text-slate-400">{u.email}</div>
-                                                                                                </div>
-                                                                                            </div>
-                                                                                            {isCurrentOwner && <Check className="w-4 h-4 text-blue-600 shrink-0 ml-1.5" />}
-                                                                                        </button>
-                                                                                    );
-                                                                                })}
-                                                                            </div>
-                                                                        )}
-
-                                                                        {otherUsers.length > 0 && (
-                                                                            <div className="py-1">
-                                                                                <div className="px-3 py-1 text-[11px] font-semibold text-gray-500 dark:text-slate-400 bg-gray-50/80 dark:bg-slate-800/40 uppercase tracking-wider">
-                                                                                    Nhân sự khác trong công ty
-                                                                                </div>
-                                                                                {otherUsers.map((u) => {
-                                                                                    const isCurrentOwner = owner && String(owner.id) === String(u.id);
-                                                                                    return (
-                                                                                        <button
-                                                                                            key={u.id}
-                                                                                            type="button"
-                                                                                            onClick={() => handleTransferOwner(u)}
-                                                                                            className={`w-full px-3 py-2 flex items-center justify-between text-left hover:bg-[#F0F4F9] dark:hover:bg-slate-700/80 transition cursor-pointer ${
-                                                                                                isCurrentOwner ? 'bg-blue-50/70 dark:bg-blue-950/40 text-blue-600 font-medium' : 'text-[#1F1F1F] dark:text-[#E3E3E3]'
-                                                                                            }`}
-                                                                                        >
-                                                                                            <div className="flex items-center gap-2.5 min-w-0">
-                                                                                                <UserAvatar
-                                                                                                    name={u.name}
-                                                                                                    email={u.email}
-                                                                                                    avatarUrl={u.avatarUrl}
-                                                                                                    size="md"
-                                                                                                />
-                                                                                                <div className="min-w-0">
-                                                                                                    <div className="truncate font-medium text-[12.5px]">{u.name}</div>
-                                                                                                    <div className="truncate text-[11px] text-[#444746] dark:text-slate-400">{u.email}</div>
-                                                                                                </div>
-                                                                                            </div>
-                                                                                            {isCurrentOwner && <Check className="w-4 h-4 text-blue-600 shrink-0 ml-1.5" />}
-                                                                                        </button>
-                                                                                    );
-                                                                                })}
-                                                                            </div>
-                                                                        )}
-
-                                                                        {deptUsers.length === 0 && otherUsers.length === 0 && (
-                                                                            <div className="px-4 py-4 text-center text-xs text-gray-400">
-                                                                                Không tìm thấy nhân viên phù hợp
-                                                                            </div>
-                                                                        )}
-                                                                    </>
-                                                                );
-                                                            })()}
-                                                        </div>
-                                                    </div>
-                                                )}
                                             </div>
                                         ) : (
                                             <span className="text-[13.5px] text-[#444746] dark:text-slate-400 shrink-0 font-normal">
@@ -856,22 +994,33 @@ export default function ShareModal({
                                     const fullDept = departments.find((d) => String(d.id) === String(dept.id));
                                     // Loại trừ Chủ sở hữu (Owner) khỏi danh sách thành viên phòng ban vì chủ sở hữu luôn có toàn quyền
                                     const deptMembers = (fullDept?.members || []).filter(
-                                        (m) => !owner || String(m.userId) !== String(owner.id)
+                                        (m) => !displayedOwner || String(m.userId) !== String(displayedOwner.id)
                                     );
-                                    const isExpanded = !!expandedDeptIds[String(dept.id)];
+                                    const isLeftActive = activeLeftDeptId === String(dept.id);
                                     const dropdownKey = `dept-${dept.id}`;
                                     const isDeptDropdownActive = openDropdownId === dropdownKey;
 
                                     return (
                                         <div key={dept.id} className={`space-y-1.5 relative ${isDeptDropdownActive ? 'z-50' : 'z-20'}`}>
-                                            <div className="flex items-center justify-between py-0.5">
+                                            <div
+                                                onClick={() => toggleDeptExpand(dept.id)}
+                                                className={`flex items-center justify-between py-1 px-2 -mx-2 rounded-[8px] cursor-pointer transition ${
+                                                    isLeftActive
+                                                        ? 'bg-[#E8F0FE]/70 dark:bg-blue-950/30'
+                                                        : 'hover:bg-[#F0F4F9]/70 dark:hover:bg-slate-800/50'
+                                                }`}
+                                                title="Bấm để xem và chỉnh quyền từng thành viên"
+                                            >
                                                 <div className="flex items-center gap-3 min-w-0">
                                                     <div className="w-8 h-8 rounded-full bg-[#E8DEF8] dark:bg-purple-950/60 text-[#1D192B] dark:text-purple-300 flex items-center justify-center shrink-0">
                                                         <Building2 className="w-4 h-4" />
                                                     </div>
                                                     <div className="min-w-0" title={dept.isInherited ? `Kế thừa từ ${dept.inheritedFromName || 'thư mục cha'}` : undefined}>
-                                                        <div className="text-[13.5px] text-[#1F1F1F] dark:text-[#E3E3E3] truncate font-normal">
-                                                            {dept.name}
+                                                        <div className="text-[13.5px] text-[#1F1F1F] dark:text-[#E3E3E3] truncate font-normal flex items-center gap-1.5">
+                                                            <span>{dept.name}</span>
+                                                            <span className="text-[11px] text-[#0B57D0] dark:text-[#7CBBF3] font-normal">
+                                                                {isLeftActive ? '(Đang xem)' : ''}
+                                                            </span>
                                                         </div>
                                                         <div className="text-[12px] text-[#444746] dark:text-slate-400 truncate">
                                                             Nhóm • {dept.memberCount || deptMembers.length || 0} thành viên
@@ -880,7 +1029,7 @@ export default function ShareModal({
                                                 </div>
 
                                                 {/* Custom Material Dropdown cho Phòng ban */}
-                                                <div className="flex items-center gap-1 shrink-0 relative" data-dropdown-container>
+                                                <div className="flex items-center gap-1 shrink-0 relative" data-dropdown-container onClick={(e) => e.stopPropagation()}>
                                                     <button
                                                         type="button"
                                                         onClick={() => setOpenDropdownId(openDropdownId === dropdownKey ? null : dropdownKey)}
@@ -923,122 +1072,6 @@ export default function ShareModal({
                                                     )}
                                                 </div>
                                             </div>
-
-                                            {/* Thành viên trong phòng ban */}
-                                            {isExpanded && deptMembers.length > 0 && (
-                                                <div className="ml-5 pl-4 border-l-2 border-[#E0E2EC] dark:border-slate-800 space-y-2 py-1.5 my-1 max-h-52 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-                                                    {deptMembers.map((member) => {
-                                                        const currentOverride = memberOverrides[String(member.userId)] || 'INHERIT';
-                                                        const memberDropdownKey = `member-${member.userId}`;
-
-                                                        // Nếu không override thì hiển thị đúng quyền của phòng ban ("Xem" hoặc "Chỉnh sửa")
-                                                        let roleLabel = dept.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem';
-                                                        if (currentOverride === 'EDITOR') roleLabel = 'Chỉnh sửa';
-                                                        if (currentOverride === 'VIEWER') roleLabel = 'Xem';
-                                                        if (currentOverride === 'DENY') roleLabel = 'Chặn truy cập';
-
-                                                        return (
-                                                            <div
-                                                                key={member.userId}
-                                                                className="flex items-center justify-between py-1 text-[12.5px]"
-                                                            >
-                                                                <div className="flex items-center gap-2.5 min-w-0">
-                                                                    <div className="w-6 h-6 rounded-full bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200 text-[10.5px] font-medium flex items-center justify-center shrink-0">
-                                                                        {(member.name || member.email).charAt(0).toUpperCase()}
-                                                                    </div>
-                                                                    <div className="min-w-0 truncate">
-                                                                        <div className="font-medium text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
-                                                                            {member.name}
-                                                                        </div>
-                                                                        <div className="text-[11px] text-[#444746] dark:text-slate-400 truncate">
-                                                                            {member.email}
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-
-                                                                {/* Custom Dropdown cho từng thành viên: Hiển thị trực tiếp Xem / Chỉnh sửa */}
-                                                                <div className="relative shrink-0 ml-2" data-dropdown-container>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setOpenDropdownId(openDropdownId === memberDropdownKey ? null : memberDropdownKey)}
-                                                                        className="h-[32px] px-2 rounded-[4px] hover:bg-[#F0F4F9] dark:hover:bg-slate-800 text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] flex items-center gap-1 transition cursor-pointer"
-                                                                    >
-                                                                        <span>{roleLabel}</span>
-                                                                        <ChevronDown className="w-3.5 h-3.5 text-[#444746]" />
-                                                                    </button>
-
-                                                                    {openDropdownId === memberDropdownKey && (
-                                                                        <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-slate-700 py-1.5 z-[60] w-48 animate-in fade-in duration-100">
-                                                                            {dept.level === 'VIEWER' ? (
-                                                                                <>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleMemberOverride(member.userId, 'INHERIT')}
-                                                                                        className="w-full flex items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
-                                                                                    >
-                                                                                        <span>Xem</span>
-                                                                                        {(currentOverride === 'INHERIT' || currentOverride === 'VIEWER') && <Check className="w-4 h-4 text-[#0B57D0]" />}
-                                                                                    </button>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleMemberOverride(member.userId, 'EDITOR')}
-                                                                                        className="w-full flex items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
-                                                                                    >
-                                                                                        <span>Chỉnh sửa</span>
-                                                                                        {currentOverride === 'EDITOR' && <Check className="w-4 h-4 text-[#0B57D0]" />}
-                                                                                    </button>
-                                                                                </>
-                                                                            ) : (
-                                                                                <>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleMemberOverride(member.userId, 'INHERIT')}
-                                                                                        className="w-full flex items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
-                                                                                    >
-                                                                                        <span>Chỉnh sửa</span>
-                                                                                        {(currentOverride === 'INHERIT' || currentOverride === 'EDITOR') && <Check className="w-4 h-4 text-[#0B57D0]" />}
-                                                                                    </button>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleMemberOverride(member.userId, 'VIEWER')}
-                                                                                        className="w-full flex items-center justify-between px-4 py-2 text-left text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-slate-700 cursor-pointer"
-                                                                                    >
-                                                                                        <span>Xem</span>
-                                                                                        {currentOverride === 'VIEWER' && <Check className="w-4 h-4 text-[#0B57D0]" />}
-                                                                                    </button>
-                                                                                </>
-                                                                            )}
-
-                                                                            <div className="border-t border-gray-100 dark:border-slate-700 my-1" />
-                                                                            {!isFile && canManageOwner && (
-                                                                                <>
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={() => handleTransferOwner({ id: member.userId, name: member.name, email: member.email })}
-                                                                                        className="w-full flex items-center gap-2 px-4 py-2.5 text-left text-[13px] hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-700 dark:text-amber-400 cursor-pointer font-medium"
-                                                                                    >
-                                                                                        <Crown className="w-4 h-4 text-amber-500 shrink-0" />
-                                                                                        <span>Chuyển quyền sở hữu</span>
-                                                                                    </button>
-                                                                                    <div className="border-t border-gray-100 dark:border-slate-700 my-1" />
-                                                                                </>
-                                                                            )}
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => handleMemberOverride(member.userId, 'DENY')}
-                                                                                className="w-full flex items-center justify-between px-4 py-2.5 text-left text-[13px] hover:bg-red-50 text-red-600 cursor-pointer"
-                                                                            >
-                                                                                <span>Chặn truy cập</span>
-                                                                                {currentOverride === 'DENY' && <Check className="w-4 h-4 text-red-600" />}
-                                                                            </button>
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
                                         </div>
                                     );
                                 })}
@@ -1102,20 +1135,6 @@ export default function ShareModal({
                                                                 <span>Chỉnh sửa</span>
                                                                 {user.level === 'EDITOR' && <Check className="w-4 h-4 text-[#0B57D0]" />}
                                                             </button>
-
-                                                            {!isFile && canManageOwner && (
-                                                                <>
-                                                                    <div className="border-t border-gray-100 dark:border-slate-700 my-1" />
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => handleTransferOwner({ id: user.id, name: user.name, email: user.email })}
-                                                                        className="w-full flex items-center gap-2 px-3.5 py-2 text-left text-[13px] hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-700 dark:text-amber-400 cursor-pointer font-medium"
-                                                                    >
-                                                                        <Crown className="w-4 h-4 text-amber-500 shrink-0" />
-                                                                        <span>Chuyển quyền sở hữu</span>
-                                                                    </button>
-                                                                </>
-                                                            )}
 
                                                             <div className="border-t border-gray-100 dark:border-slate-700 my-1" />
                                                             <button
@@ -1211,7 +1230,8 @@ export default function ShareModal({
                                 </div>
                             </div>
 
-                            {/* Vai trò bên phải: Dropdown chuẩn Google Drive */}
+                            {/* Vai trò bên phải: Chỉ hiện khi chọn "Toàn công ty" (chuẩn Google Drive) */}
+                            {scope === 'Toàn công ty' && (
                             <div className="relative shrink-0 ml-2" data-dropdown-container>
                                 <button
                                     type="button"
@@ -1256,6 +1276,7 @@ export default function ShareModal({
                                     </div>
                                 )}
                             </div>
+                            )}
                         </div>
                     </div>
                 </div>
@@ -1280,6 +1301,146 @@ export default function ShareModal({
                         {isSaving ? 'Đang lưu...' : 'Xong'}
                     </button>
                 </div>
+            </div>
+
+            {/* Panel mở rộng bên phải để chọn Chủ sở hữu */}
+            {!isFile && canManageOwner && (
+                <div
+                    className={`transition-all duration-300 ease-out overflow-hidden shrink-0 flex ${
+                        isOwnerPickerOpen
+                            ? 'w-[320px] opacity-100 ml-3'
+                            : 'w-0 opacity-0 ml-0 pointer-events-none'
+                    }`}
+                >
+                    <div className="w-[320px] bg-white dark:bg-[#1E1F20] rounded-[12px] shadow-[0_4px_24px_rgba(0,0,0,0.18)] border border-gray-100 dark:border-slate-700/80 flex flex-col max-h-[540px] text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        <div className="px-4 pt-4 pb-3 border-b border-gray-100 dark:border-slate-800 shrink-0">
+                            <div className="flex items-center justify-between mb-2.5">
+                                <span className="text-[14px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">
+                                    Chọn Chủ sở hữu mới
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsOwnerPickerOpen(false)}
+                                    className="w-7 h-7 flex items-center justify-center rounded-full text-[#444746] dark:text-slate-400 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition cursor-pointer"
+                                    title="Đóng"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                            <div className="relative">
+                                <input
+                                    type="text"
+                                    value={ownerSearchQuery}
+                                    onChange={(e) => setOwnerSearchQuery(e.target.value)}
+                                    placeholder="Tìm nhân viên..."
+                                    className="w-full pl-8 pr-3 py-1.5 bg-[#F0F4F9] dark:bg-slate-800 rounded-[8px] text-[13px] border border-transparent focus:border-[#0B57D0] focus:bg-white dark:focus:bg-slate-900 outline-none transition"
+                                />
+                                <Search className="w-4 h-4 text-[#444746] dark:text-slate-400 absolute left-2.5 top-2" />
+                            </div>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto py-1.5 divide-y divide-gray-100 dark:divide-slate-800 max-h-[420px]">
+                            {(() => {
+                                const q = ownerSearchQuery.toLowerCase().trim();
+                                const deptGroups = directDepts
+                                    .map((d) => {
+                                        const fullDept = departments.find((x) => String(x.id) === String(d.id));
+                                        const memberIds = new Set((fullDept?.members || []).map((m) => String(m.userId)));
+                                        const matched = users
+                                            .filter((u) => memberIds.has(String(u.id)))
+                                            .filter((u) => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
+                                        return { id: d.id, name: d.name, list: matched };
+                                    })
+                                    .filter((g) => g.list.length > 0);
+                                const otherUsers = users
+                                    .filter((u) => !deptMemberUserIds.has(String(u.id)))
+                                    .filter((u) => !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q));
+
+                                return (
+                                    <>
+                                        {deptGroups.map((group) => (
+                                            <div key={group.id} className="py-1">
+                                                <div className="px-4 py-1 text-[11px] font-normal text-[#0B57D0] dark:text-[#7CBBF3] bg-[#F0F4F9]/70 dark:bg-blue-950/20 uppercase tracking-wider flex items-center justify-between">
+                                                    <span>Thành viên {group.name}</span>
+                                                    <span className="text-[10px] font-normal lowercase">({group.list.length} người)</span>
+                                                </div>
+                                                {group.list.map((u) => {
+                                                    const isCurrentOwner = displayedOwner && String(displayedOwner.id) === String(u.id);
+                                                    return (
+                                                        <button
+                                                            key={`${group.id}-${u.id}`}
+                                                            type="button"
+                                                            onClick={() => handleTransferOwner(u)}
+                                                            className={`w-full px-4 py-2 flex items-center justify-between text-left hover:bg-[#F0F4F9] dark:hover:bg-slate-800/80 transition cursor-pointer ${
+                                                                isCurrentOwner ? 'bg-blue-50/70 dark:bg-blue-950/40 text-[#0B57D0] font-normal' : 'text-[#1F1F1F] dark:text-[#E3E3E3]'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                                <UserAvatar
+                                                                    name={u.name}
+                                                                    email={u.email}
+                                                                    avatarUrl={u.avatarUrl}
+                                                                    size="md"
+                                                                />
+                                                                <div className="min-w-0">
+                                                                    <div className="truncate font-normal text-[13px]">{u.name}</div>
+                                                                    <div className="truncate text-[11.5px] text-[#444746] dark:text-slate-400">{u.email}</div>
+                                                                </div>
+                                                            </div>
+                                                            {isCurrentOwner && <Check className="w-4 h-4 text-[#0B57D0] shrink-0 ml-2" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        ))}
+
+                                        {otherUsers.length > 0 && (
+                                            <div className="py-1">
+                                                <div className="px-4 py-1 text-[11px] font-normal text-[#444746] dark:text-slate-400 bg-gray-50/80 dark:bg-slate-800/40 uppercase tracking-wider">
+                                                    Nhân sự khác trong công ty
+                                                </div>
+                                                {otherUsers.map((u) => {
+                                                    const isCurrentOwner = displayedOwner && String(displayedOwner.id) === String(u.id);
+                                                    return (
+                                                        <button
+                                                            key={u.id}
+                                                            type="button"
+                                                            onClick={() => handleTransferOwner(u)}
+                                                            className={`w-full px-4 py-2 flex items-center justify-between text-left hover:bg-[#F0F4F9] dark:hover:bg-slate-800/80 transition cursor-pointer ${
+                                                                isCurrentOwner ? 'bg-blue-50/70 dark:bg-blue-950/40 text-[#0B57D0] font-normal' : 'text-[#1F1F1F] dark:text-[#E3E3E3]'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                                <UserAvatar
+                                                                    name={u.name}
+                                                                    email={u.email}
+                                                                    avatarUrl={u.avatarUrl}
+                                                                    size="md"
+                                                                />
+                                                                <div className="min-w-0">
+                                                                    <div className="truncate font-normal text-[13px]">{u.name}</div>
+                                                                    <div className="truncate text-[11.5px] text-[#444746] dark:text-slate-400">{u.email}</div>
+                                                                </div>
+                                                            </div>
+                                                            {isCurrentOwner && <Check className="w-4 h-4 text-[#0B57D0] shrink-0 ml-2" />}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+
+                                        {deptGroups.length === 0 && otherUsers.length === 0 && (
+                                            <div className="px-4 py-6 text-center text-xs text-gray-400">
+                                                Không tìm thấy nhân viên phù hợp
+                                            </div>
+                                        )}
+                                    </>
+                                );
+                            })()}
+                        </div>
+                    </div>
+                </div>
+            )}
             </div>
         </div>
     );

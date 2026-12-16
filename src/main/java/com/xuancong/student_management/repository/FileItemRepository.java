@@ -17,6 +17,12 @@ public interface FileItemRepository extends JpaRepository<FileItem, Long> {
 
     List<FileItem> findByDeletedAtIsNotNull();
 
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"uploadedBy", "folder", "ownerDepartment", "company"})
+    List<FileItem> findWithDetailsByDeletedAtIsNotNullOrderByDeletedAtDesc();
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"uploadedBy", "folder", "ownerDepartment", "company"})
+    List<FileItem> findWithDetailsByCompanyIdAndDeletedAtIsNotNullOrderByDeletedAtDesc(Long companyId);
+
     List<FileItem> findByFolderId(Long folderId);
 
     long countByAiIndexedTrue();

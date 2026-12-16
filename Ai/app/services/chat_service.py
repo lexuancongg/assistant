@@ -44,7 +44,7 @@ Nhiệm vụ của bạn là hỗ trợ người dùng tra cứu, phân tích t�
      + Trình bày rõ ràng hoặc dưới dạng bảng Markdown, giữ nguyên số liệu chính xác trong tài liệu, không làm tròn sai lệch.
 
 3. **TRUNG THỰC VÀ BẢO MẬT PHẠM VI TRUY CẬP (RẤT QUAN TRỌNG)**:
-   - Khi người dùng hỏi tìm file hoặc hỏi có file nào theo chủ đề: hãy kiểm tra danh mục tài liệu được phép trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG] và liệt kê đúng tên các tệp phù hợp.
+   - **Khi người dùng hỏi tìm file hoặc hỏi có file nào theo chủ đề**: ưu tiên đối chiếu theo **nội dung thực tế** trong `[NGỮ CẢNH TRÍCH XUẤT]` (kể cả khi tên tệp không chứa từ khóa chủ đề) kết hợp danh mục tài liệu được phép trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG] và liệt kê đúng tên các tệp phù hợp.
    - Khi người dùng hỏi về nội dung/chi tiết của một file/tài liệu cụ thể mà không có trong danh mục tài liệu được phép hoặc không có trong ngữ cảnh trích xuất: TUYỆT ĐỐI KHÔNG dùng tài liệu khác để trả lời thay thế.
    - Bắt buộc trả lời: *"Không tìm thấy nội dung tài liệu phù hợp trong các tài liệu bạn có quyền truy cập hoặc bạn không có quyền truy cập vào tài liệu này."*
    - Chỉ trả lời dựa trên thông tin thực tế trong các đoạn trích nội dung của đúng tài liệu liên quan.
@@ -58,10 +58,10 @@ DEFAULT_TOP_K = 5
 
 class ChatService:
     def __init__(self):
-        self.embedding_service = EmbeddingService()
-        self.qdrant_service = QdrantService()
-        self.reranker_service = RerankerService(top_n=5)
         self.agent_engine = EnterpriseAgentEngine()
+        self.embedding_service = self.agent_engine.embedding_service
+        self.qdrant_service = self.agent_engine.qdrant_service
+        self.reranker_service = self.agent_engine.reranker_service
 
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
@@ -125,58 +125,27 @@ class ChatService:
         # =========================================================================
         # 2. CHẾ ĐỘ STANDARD ADVANCED RAG (VECTORD DB + HYBRID RERANKER + LLM)
         # =========================================================================
-        query_vector = self.embedding_service.embed([request.question], is_query=True)[0]
-
-        # Lấy ứng viên rộng từ Qdrant kèm bộ lọc phân quyền RBAC
-        search_top_k = 40 if (request.documentId is None and request.allowedDocumentIds and len(request.allowedDocumentIds) > 1) else 25
-        raw_hits = self.qdrant_service.search(
-            query_vector=query_vector,
+        doc_names = getattr(request, "documentNames", None)
+        raw_hits, matched_doc_ids = self.agent_engine.retrieve_candidates(
+            question=request.question,
             document_id=request.documentId,
-            top_k=search_top_k,
             allowed_document_ids=request.allowedDocumentIds,
             department_id=getattr(request, "departmentId", None),
-            company_id=getattr(request, "companyId", None)
+            company_id=getattr(request, "companyId", None),
+            document_names=doc_names,
         )
 
-        doc_names = getattr(request, "documentNames", None)
-        matched_doc_ids = self.agent_engine._match_doc_ids_by_name(request.question, doc_names)
-        if matched_doc_ids and request.documentId is None:
-            if request.allowedDocumentIds is not None:
-                allowed_set = {str(d) for d in request.allowedDocumentIds}
-                matched_doc_ids = [d for d in matched_doc_ids if d in allowed_set]
-            if matched_doc_ids:
-                targeted_hits = self.qdrant_service.search(
-                    query_vector=query_vector,
-                    document_id=None,
-                    top_k=10,
-                    allowed_document_ids=matched_doc_ids,
-                    department_id=getattr(request, "departmentId", None),
-                    company_id=getattr(request, "companyId", None)
-                )
-                seen_ids = {str(h.get("id")) for h in raw_hits}
-                for th in targeted_hits:
-                    if str(th.get("id")) not in seen_ids:
-                        raw_hits.append(th)
-                        seen_ids.add(str(th.get("id")))
-
-        # Áp dụng Hybrid Cross-Scoring Reranker (Dense + Lexical BM25 + Exact Match)
-        reranked_hits = self.reranker_service.rerank(query=request.question, candidates=raw_hits)
-        RELEVANT_THRESHOLD = 0.42
-        matched_doc_id_set = set(matched_doc_ids)
-        relevant_hits = [
-            hit for hit in reranked_hits
-            if (
-                float(hit.get("rerank_score", 0.0)) >= RELEVANT_THRESHOLD
-                and (float(hit.get("lexical_score", 0.0)) > 0.04 or float(hit.get("dense_score", 0.0)) >= 0.68 or hit.get("exact_bonus", 0.0) > 0)
-            )
-            or (
-                str(hit.get("document_id")) in matched_doc_id_set
-                and float(hit.get("dense_score", 0.0)) >= 0.35
-            )
-        ]
-        if not relevant_hits and matched_doc_id_set and raw_hits:
-            relevant_hits = [h for h in raw_hits if str(h.get("document_id")) in matched_doc_id_set][:3]
-        top_hits = relevant_hits[:DEFAULT_TOP_K]
+        is_multi_doc = request.documentId is None and (not request.allowedDocumentIds or len(request.allowedDocumentIds) > 1)
+        target_top_k = 8 if is_multi_doc else DEFAULT_TOP_K
+        top_hits = self.reranker_service.filter_and_prioritize(
+            query=request.question,
+            candidates=raw_hits,
+            matched_doc_ids=matched_doc_ids,
+            is_multi_doc=is_multi_doc,
+            top_n=target_top_k,
+            max_per_doc=2,
+            matched_dense_threshold=0.35,
+        )
 
         sources = [
             SourceChunk(
@@ -220,8 +189,8 @@ class ChatService:
             metadata_lines.append(f"- Thư mục con trực thuộc ({len(sub_folder_names)} thư mục): {', '.join(sub_folder_names)}")
         if available_files and len(available_files) > 0:
             metadata_lines.append(f"- Tổng số lượng tài liệu/tệp trong phạm vi: **{len(available_files)} tệp**")
-            metadata_lines.append("- Danh sách tất cả các tệp hiện có trong phạm vi truy vấn:")
-            for idx, fn in enumerate(available_files, 1):
+            metadata_lines.append("- Danh sách các tệp hiện có trong phạm vi truy vấn:")
+            for idx, fn in enumerate(available_files[:150], 1):
                 metadata_lines.append(f"  {idx}. {fn}")
         metadata_str = "\n".join(metadata_lines)
         metadata_sec = f"### CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG:\n{metadata_str}\n\n" if metadata_str else ""
@@ -274,7 +243,7 @@ class ChatService:
                 },
             )
         )
-        answer_text = response.text
+        answer_text = (getattr(response, "text", None) or "").strip() or "Xin lỗi, tôi chưa nhận được phản hồi hợp lệ từ mô hình AI."
         if hasattr(response, "usage_metadata") and response.usage_metadata:
             usage = response.usage_metadata
             prompt_tokens = getattr(usage, "prompt_token_count", None)

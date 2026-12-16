@@ -6,6 +6,8 @@ export interface DepartmentMemberDto {
     name: string;
     email: string;
     role: string;
+    avatarUrl?: string;
+    status?: string;
 }
 
 export interface DepartmentDto {
@@ -45,8 +47,16 @@ class DepartmentService {
         throw await extractApiError(response, "Yêu cầu thất bại");
     }
 
-    public async addMember(deptId: number | string, userId: number | string): Promise<DepartmentDto> {
-        const response = await apiClient.post(`${this.baseUrl}/${deptId}/members`, JSON.stringify({ userId }));
+    public async addMember(deptId: number | string, userId: number | string, role?: string): Promise<DepartmentDto> {
+        const response = await apiClient.post(`${this.baseUrl}/${deptId}/members`, JSON.stringify({ userId, role }));
+        if (response.ok) {
+            return await response.json();
+        }
+        throw await extractApiError(response, "Yêu cầu thất bại");
+    }
+
+    public async updateMemberRole(deptId: number | string, userId: number | string, role: string): Promise<DepartmentDto> {
+        const response = await apiClient.put(`${this.baseUrl}/${deptId}/members/${userId}/role`, JSON.stringify({ role }));
         if (response.ok) {
             return await response.json();
         }

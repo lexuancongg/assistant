@@ -19,6 +19,8 @@ export type DepartmentMember = {
     role: DepartmentRole;
     avatarInitial: string;
     avatarColor: string; // class Tailwind, ví dụ 'bg-green-100 text-green-700'
+    avatarUrl?: string;
+    status?: string;
 };
 
 export type Department = {

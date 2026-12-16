@@ -20,6 +20,7 @@ export interface FileItemDto {
     thumbnailPath?: string;
     version?: string;
     versionNo?: number;
+    uploadedByAvatarUrl?: string;
 }
 
 export interface TrashItemDto {
@@ -41,6 +42,7 @@ export interface TrashItemDto {
     isShared?: boolean;
     createdAt?: string;
     updatedAt?: string;
+    avatarUrl?: string;
 }
 
 export interface FileVersionDto {
@@ -72,11 +74,11 @@ class FileManagementService {
     }
 
     public async getSharedWithMeFiles(): Promise<FileItemDto[]> {
-        const response = await apiClient.get(`${this.baseUrl}/shared-with-me`).catch(() => null);
-        if (response && response.ok) {
+        const response = await apiClient.get(`${this.baseUrl}/shared-with-me`);
+        if (response.ok) {
             return await response.json();
         }
-        return [];
+        throw await extractApiError(response, "Không thể tải danh sách tệp được chia sẻ");
     }
 
     public async getFilePublicInfo(id: number | string): Promise<{ id: number | string; name: string; fileType?: string; folderId?: number; folderName?: string }> {
@@ -101,6 +103,22 @@ class FileManagementService {
             return await response.json();
         }
         throw await extractApiError(response, "Không thể lấy đường dẫn xem trước tài liệu");
+    }
+
+    public async getOpenedFilesMap(): Promise<Record<string, number>> {
+        const response = await apiClient.get(`${this.baseUrl}/opened`);
+        if (response.ok) {
+            return await response.json();
+        }
+        return {};
+    }
+
+    public async markFileOpened(id: number | string): Promise<void> {
+        try {
+            await apiClient.post(`${this.baseUrl}/${id}/open`, JSON.stringify({}));
+        } catch {
+            // ignore background tracking errors
+        }
     }
 
     public async uploadFile(formData: FormData): Promise<FileItemDto> {
@@ -385,10 +403,12 @@ export interface FilePermissionDto {
     inherited?: boolean;
     inheritedFromName?: string;
     createdAt: string;
+    subjectAvatarUrl?: string;
 }
 
 export interface FilePermissionUpdateDto {
     visibility?: string;
+    generalRole?: 'VIEWER' | 'EDITOR';
     permissions: {
         subjectType: 'USER' | 'DEPARTMENT';
         subjectId: number | string;

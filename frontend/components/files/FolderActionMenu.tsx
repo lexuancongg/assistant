@@ -110,6 +110,7 @@ export function FolderActionMenu({
     if (!menu) return null;
 
     const folder = menu.folder;
+    const canEditFolder = folder?.canUpload !== false;
 
     return (
         <div
@@ -134,7 +135,7 @@ export function FolderActionMenu({
             )}
 
             {/* 2. Đổi tên */}
-            {onRenameFolder && (
+            {onRenameFolder && canEditFolder && (
                 <button
                     type="button"
                     onClick={() => {
@@ -214,7 +215,7 @@ export function FolderActionMenu({
             <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
 
             {/* 6. Chuyển vào thùng rác */}
-            {onDeleteFolder && (
+            {onDeleteFolder && canEditFolder && (
                 <button
                     type="button"
                     onClick={() => {

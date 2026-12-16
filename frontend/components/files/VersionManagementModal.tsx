@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { History, X, Upload, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
 import fileManagementService, { FileVersionDto } from '@/services/files/fileManagementService';
+import apiClient from '@/utils/api/apiClientFixed';
 
 interface VersionManagementModalProps {
     file: {
@@ -63,20 +64,26 @@ export function VersionManagementModal({
     };
 
     const handleDownloadVersion = async (version: FileVersionDto) => {
+        const toastId = `dl-v-${version.id}`;
         try {
-            toast.loading(`Đang tạo liên kết tải xuống phiên bản ${version.versionNo}...`, { id: `dl-v-${version.id}` });
-            const tokenRes = await fileManagementService.createDownloadToken(file.id);
-            const targetUrl = tokenRes.directUrl || (tokenRes.downloadUrl?.startsWith('http') ? tokenRes.downloadUrl : `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'}${tokenRes.downloadUrl}`);
+            toast.loading(`Đang tải xuống phiên bản ${version.versionNo}...`, { id: toastId });
+            const streamUrl = fileManagementService.getVersionStreamUrl(file.id, version.id);
+            const response = await apiClient.get(streamUrl);
+            if (!response.ok) {
+                throw new Error('Không thể tải phiên bản');
+            }
+            const blob = await response.blob();
+            const blobUrl = URL.createObjectURL(blob);
             const a = document.createElement('a');
-            a.href = targetUrl;
+            a.href = blobUrl;
             a.download = `v${version.versionNo}_${file.name}`;
-            a.target = '_blank';
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
-            toast.success(`Đang tải xuống phiên bản ${version.versionNo}`, { id: `dl-v-${version.id}` });
+            URL.revokeObjectURL(blobUrl);
+            toast.success(`Đã tải xuống phiên bản ${version.versionNo}`, { id: toastId });
         } catch (err: any) {
-            toast.error('Lỗi khi tải phiên bản', { id: `dl-v-${version.id}` });
+            toast.error(err?.message || 'Lỗi khi tải phiên bản', { id: toastId });
         }
     };
 

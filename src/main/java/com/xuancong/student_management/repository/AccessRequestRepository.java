@@ -9,7 +9,14 @@ import java.util.List;
 
 @Repository
 public interface AccessRequestRepository extends JpaRepository<AccessRequest, Long> {
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"requester", "requester.company"})
+    List<AccessRequest> findAllByOrderByCreatedAtDesc();
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"requester", "requester.company"})
     List<AccessRequest> findByStatusOrderByCreatedAtDesc(AccessRequestStatus status);
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"requester", "requester.company"})
     List<AccessRequest> findByRequesterIdOrderByCreatedAtDesc(Long requesterId);
     long countByStatus(AccessRequestStatus status);
 

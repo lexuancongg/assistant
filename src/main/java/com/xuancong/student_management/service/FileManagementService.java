@@ -34,6 +34,7 @@ import com.xuancong.student_management.repository.FilePermissionRepository;
 import com.xuancong.student_management.repository.FileVersionRepository;
 import com.xuancong.student_management.repository.FolderPermissionRepository;
 import com.xuancong.student_management.repository.FolderRepository;
+import com.xuancong.student_management.repository.UserFileViewRepository;
 import com.xuancong.student_management.repository.UserRepository;
 import com.xuancong.student_management.dto.client.ExtractRequest;
 import com.xuancong.student_management.dto.client.ExtractResponse;
@@ -95,7 +96,10 @@ public class FileManagementService {
     private final ChatCitationRepository chatCitationRepository;
     private final FolderService folderService;
     private final UserStarredFileRepository userStarredFileRepository;
+    private final UserFileViewRepository userFileViewRepository;
     private final DocumentChunkRepository documentChunkRepository;
+    private final com.xuancong.student_management.repository.FileExtractionRepository fileExtractionRepository;
+    private final org.springframework.transaction.PlatformTransactionManager transactionManager;
     private final AccessRequestRepository accessRequestRepository;
     public static class PendingSaveOption {
         private final com.xuancong.student_management.dto.file.OnlyOfficeSaveOptionsRequest request;
@@ -130,79 +134,168 @@ public class FileManagementService {
 
     @Transactional(readOnly = true)
     public List<Long> getStarredFileIds() {
+        User currentUser = requireAuthenticatedUser();
+        return userStarredFileRepository.findActiveStarredEntriesByUserId(currentUser.getId())
+                .stream()
+                .filter(s -> hasFileAccess(s.getFile(), currentUser, PermissionLevel.VIEWER))
+                .map(s -> s.getFile().getId())
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Long> getOpenedFilesMap() {
         User currentUser = getAuthenticatedUser();
-        if (currentUser == null) return List.of();
-        return userStarredFileRepository.findStarredFileIdsByUserId(currentUser.getId());
+        if (currentUser == null) return Map.of();
+        Map<String, Long> result = new java.util.LinkedHashMap<>();
+        for (com.xuancong.student_management.entity.UserFileView view : userFileViewRepository.findByUserIdOrderByLastOpenedAtDesc(currentUser.getId())) {
+            if (view.getFile() != null && view.getFile().getId() != null && view.getLastOpenedAt() != null) {
+                result.put(String.valueOf(view.getFile().getId()), view.getLastOpenedAt().toEpochMilli());
+            }
+        }
+        return result;
+    }
+
+    @Transactional
+    public void markFileOpened(Long fileId) {
+        User currentUser = getAuthenticatedUser();
+        if (currentUser == null) return;
+        FileItem file = getOrThrow(fileId);
+        if (file.getDeletedAt() != null || !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+            return;
+        }
+        recordUserFileView(currentUser, file);
+    }
+
+    private void recordUserFileView(User user, FileItem file) {
+        if (user == null || file == null || file.getId() == null) return;
+        try {
+            com.xuancong.student_management.entity.UserFileView view = userFileViewRepository
+                    .findByUserIdAndFileId(user.getId(), file.getId())
+                    .orElseGet(() -> new com.xuancong.student_management.entity.UserFileView(user, file));
+            view.setLastOpenedAt(Instant.now());
+            userFileViewRepository.save(view);
+        } catch (Exception e) {
+            log.debug("Cannot record user file view for file {}: {}", file.getId(), e.getMessage());
+        }
     }
 
     @Transactional
     public boolean toggleStar(Long fileId) {
-        User currentUser = getAuthenticatedUser();
-        if (currentUser == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập để đánh dấu sao");
-        }
-        FileItem file = getOrThrow(fileId);
+        User currentUser = requireAuthenticatedUser();
         Optional<UserStarredFile> existing = userStarredFileRepository.findByUserIdAndFileId(currentUser.getId(), fileId);
         if (existing.isPresent()) {
+            // Cho phép bỏ gắn sao ngay cả khi tệp bị thu hồi quyền hoặc đã vào thùng rác
             userStarredFileRepository.delete(existing.get());
             return false;
-        } else {
+        }
+
+        FileItem file = getOrThrow(fileId);
+        if (file.getDeletedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tệp đã nằm trong thùng rác");
+        }
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập tệp này");
+        }
+
+        try {
             UserStarredFile starred = new UserStarredFile(currentUser, file);
-            userStarredFileRepository.save(starred);
-            return true;
+            userStarredFileRepository.saveAndFlush(starred);
+        } catch (org.springframework.dao.DataIntegrityViolationException ignored) {
+            // Đã được gắn sao bởi request đồng thời
+        }
+        return true;
+    }
+
+    private User requireAuthenticatedUser() {
+        User user = getAuthenticatedUser();
+        if (user == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        return user;
+    }
+
+    @Transactional(readOnly = true)
+    private void requireNotDeleted(FileItem file) {
+        if (file.getDeletedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tài liệu đang nằm trong thùng rác");
         }
     }
 
+    @Transactional(readOnly = true)
     public List<FileItemResponse> getActiveFiles() {
         User currentUser = getAuthenticatedUser();
-        return fileItemRepository.findByDeletedAtIsNull()
+        if (currentUser == null) {
+            return List.of();
+        }
+        return fileItemRepository.findWithDetailsByDeletedAtIsNullOrderByCreatedAtDesc()
                 .stream()
                 .filter(f -> hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
                 .map(this::toFileResponse)
                 .toList();
     }
 
+    @Transactional(readOnly = true)
     public List<FileItemResponse> getSharedWithMeFiles() {
-        User currentUser = getAuthenticatedUser();
-        if (currentUser == null) {
-            return List.of();
-        }
+        User currentUser = requireAuthenticatedUser();
+        Long userId = currentUser.getId();
+        boolean isAdmin = currentUser.getRole() == UserRole.ADMIN;
+        Map<Long, Boolean> folderAccessibleCache = new HashMap<>();
 
-        List<Folder> allFolders = folderRepository.findAll();
-        Set<Long> visibleFolderIds = folderService.getVisibleFolderIds(currentUser, allFolders);
-
-        return fileItemRepository.findByDeletedAtIsNull()
+        return fileItemRepository.findWithDetailsByDeletedAtIsNullOrderByCreatedAtDesc()
                 .stream()
                 .filter(f -> {
                     // 1. Loại bỏ các tệp do chính user hiện tại tải lên
-                    if (f.getUploadedBy() != null && f.getUploadedBy().getId().equals(currentUser.getId())) {
+                    if (f.getUploadedBy() != null && f.getUploadedBy().getId().equals(userId)) {
                         return false;
                     }
 
-                    // 2. Phải có quyền xem trở lên
+                    // 2. Bỏ qua tệp PRIVATE (kể cả ADMIN không hiển thị tệp riêng tư của người khác ở mục Được chia sẻ)
+                    FileVisibility visibility = f.getVisibility() != null ? f.getVisibility() : FileVisibility.INHERIT;
+                    if (visibility == FileVisibility.PRIVATE) {
+                        return false;
+                    }
+
+                    // 3. Phải có quyền xem trở lên
                     if (!hasFileAccess(f, currentUser, PermissionLevel.VIEWER)) {
                         return false;
                     }
 
-                    // 3. Nếu tệp này nằm trong một thư mục mà user ĐÃ THẤY trên cây thư mục Drive của mình
-                    // (Ví dụ: thư mục RTW thuộc bộ phận của user, hoặc thư mục đã được hiển thị theo cấu trúc thư mục tới file đó),
-                    // thì tệp này thuộc về cây thư mục đó trong "Drive của tôi", KHÔNG ĐƯỢC nằm ở "Được chia sẻ với tôi".
-                    if (f.getFolder() != null && visibleFolderIds.contains(f.getFolder().getId())) {
-                        return false;
+                    // 4. Với ADMIN: chỉ hiện tệp được chia sẻ đích danh cho cá nhân ADMIN
+                    if (isAdmin) {
+                        List<FilePermission> directPerms = filePermissionRepository.findByFileId(f.getId());
+                        return directPerms.stream().anyMatch(p ->
+                                p.getLevel() != PermissionLevel.DENY
+                                        && p.getSubjectType() == PermissionSubjectType.USER
+                                        && userId.equals(p.getSubjectId())
+                        );
                     }
 
-                    // 4. Các trường hợp:
-                    // - File không nằm trong thư mục nào (folderId == null) được chia sẻ cho user
-                    // - File nằm trong thư mục mà user KHÔNG được xem cấu trúc thư mục (như file sao chép link về xin quyền, file chia sẻ qua link)
-                    // => BẮT BUỘC nằm ở mục "Được chia sẻ với tôi"!
+                    // 5. Theo chuẩn Google Drive: nếu tệp nằm trong một thư mục mà user đã có quyền truy cập cả thư mục
+                    // (thuộc Drive của tôi hoặc thuộc thư mục đã nằm trong Được chia sẻ với tôi), không trải phẳng tệp ra ngoài;
+                    // chỉ hiện tệp ở cấp ngoài khi nó ở root (folder == null) hoặc nằm trong thư mục mà user KHÔNG mở được cả thư mục.
+                    if (f.getFolder() != null) {
+                        Long folderId = f.getFolder().getId();
+                        boolean folderAccessible = folderAccessibleCache.computeIfAbsent(
+                                folderId,
+                                k -> folderService.isFolderAccessible(currentUser, f.getFolder())
+                        );
+                        if (folderAccessible) {
+                            return false;
+                        }
+                    }
+
                     return true;
                 })
                 .map(this::toFileResponse)
                 .toList();
     }
 
-        public java.util.Map<String, Object> getFilePublicInfo(Long id) {
+    public java.util.Map<String, Object> getFilePublicInfo(Long id) {
+        User currentUser = requireAuthenticatedUser();
         FileItem file = getOrThrow(id);
+        if (file.getDeletedAt() != null || !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập tài liệu này");
+        }
         java.util.Map<String, Object> info = new java.util.HashMap<>();
         info.put("id", file.getId());
         info.put("name", file.getName());
@@ -216,8 +309,9 @@ public class FileManagementService {
 
     public FileItemResponse getFileDetail(Long id) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập tài liệu này");
         }
         return toFileResponse(file);
@@ -244,8 +338,9 @@ public class FileManagementService {
 
         Folder folder = null;
         if (folderId != null) {
-            folder = folderRepository.findById(folderId).orElse(null);
-            if (folder != null && uploader != null && !folderService.canUploadToFolder(uploader, folder)) {
+            folder = folderRepository.findById(folderId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Thư mục không tồn tại"));
+            if (uploader != null && !folderService.canUploadToFolder(uploader, folder)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                         "Bạn không có quyền tải tệp tin lên thư mục \"" + folder.getName() + "\"!");
             }
@@ -368,9 +463,37 @@ public class FileManagementService {
         return toFileResponse(fileItem);
     }
 
+    @Transactional(readOnly = true)
+    private boolean canUserDeletePermanently(FileItem file, User user) {
+        if (file == null || user == null) return false;
+        if (user.getRole() == UserRole.ADMIN) {
+            return file.getCompany() == null || user.getCompany() == null
+                    || file.getCompany().getId().equals(user.getCompany().getId());
+        }
+        if (file.getUploadedBy() != null && file.getUploadedBy().getId().equals(user.getId())) {
+            return true;
+        }
+        if (file.getFolder() != null) {
+            Folder curr = file.getFolder();
+            while (curr != null) {
+                User folderOwner = curr.getOwner() != null ? curr.getOwner() : curr.getCreatedBy();
+                if (folderOwner != null && folderOwner.getId().equals(user.getId())) {
+                    return true;
+                }
+                curr = curr.getParent();
+            }
+        }
+        return false;
+    }
+
+    @Transactional(readOnly = true)
     public List<TrashItemResponse> getTrash() {
-        return fileItemRepository.findByDeletedAtIsNotNull()
-                .stream()
+        User currentUser = requireAuthenticatedUser();
+        List<FileItem> trashed = currentUser.getCompany() != null
+                ? fileItemRepository.findWithDetailsByCompanyIdAndDeletedAtIsNotNullOrderByDeletedAtDesc(currentUser.getCompany().getId())
+                : fileItemRepository.findWithDetailsByDeletedAtIsNotNullOrderByDeletedAtDesc();
+        return trashed.stream()
+                .filter(f -> canUserModifyFile(f, currentUser))
                 .map(this::toTrashResponse)
                 .toList();
     }
@@ -378,9 +501,12 @@ public class FileManagementService {
     @Transactional
     public void softDelete(Long id) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !canUserModifyFile(file, currentUser)) {
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa tài liệu này");
+        }
+        if (file.getDeletedAt() != null) {
+            return;
         }
 
         file.setDeletedAt(Instant.now());
@@ -388,7 +514,7 @@ public class FileManagementService {
 
         activityLogManagementService.logActivity(
                 file.getCompany(),
-                currentUser != null ? currentUser : file.getUploadedBy(),
+                currentUser,
                 ActivityType.DELETE,
                 file,
                 Map.of("fileName", file.getName() != null ? file.getName() : "", "softDelete", true)
@@ -398,13 +524,33 @@ public class FileManagementService {
     @Transactional
     public void restore(Long id) {
         FileItem file = getOrThrow(id);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền khôi phục tài liệu này");
+        }
+        if (file.getDeletedAt() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tài liệu không nằm trong thùng rác");
+        }
+
+        Long companyId = file.getCompany() != null ? file.getCompany().getId() : null;
+        if (companyId != null && file.getName() != null) {
+            Long folderId = file.getFolder() != null ? file.getFolder().getId() : null;
+            boolean duplicate = (folderId != null)
+                    ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, folderId, file.getName())
+                    : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, file.getName());
+            if (duplicate) {
+                String folderDesc = file.getFolder() != null ? "thư mục \"" + file.getFolder().getName() + "\"" : "Drive của tôi";
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Đã tồn tại tệp \"" + file.getName() + "\" trong " + folderDesc + ". Không thể khôi phục trùng tên.");
+            }
+        }
+
         file.setDeletedAt(null);
         fileItemRepository.save(file);
 
-        User currentUser = getAuthenticatedUser();
         activityLogManagementService.logActivity(
                 file.getCompany(),
-                currentUser != null ? currentUser : file.getUploadedBy(),
+                currentUser,
                 ActivityType.UPDATE,
                 file,
                 Map.of("fileName", file.getName() != null ? file.getName() : "", "restore", true)
@@ -414,15 +560,18 @@ public class FileManagementService {
     @Transactional
     public void deletePermanently(Long id) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !canUserModifyFile(file, currentUser)) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa vĩnh viễn tài liệu này");
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserDeletePermanently(file, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ quản trị viên hoặc chủ sở hữu mới có quyền xóa vĩnh viễn tài liệu này");
+        }
+        if (file.getDeletedAt() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vui lòng chuyển tài liệu vào thùng rác trước khi xóa vĩnh viễn");
         }
 
         // 1. Ghi log trước khi xóa file (targetFile là null vì file sắp bị xóa)
         activityLogManagementService.logActivity(
                 file.getCompany(),
-                currentUser != null ? currentUser : file.getUploadedBy(),
+                currentUser,
                 ActivityType.DELETE,
                 null,
                 Map.of("fileName", file.getName() != null ? file.getName() : "", "permanent", true)
@@ -445,67 +594,63 @@ public class FileManagementService {
             }
         }
 
-        // 3. Xóa các file tương ứng trên AWS S3
-        for (String s3Path : s3PathsToDelete) {
-            try {
-                s3FileService.deleteFile(s3Path);
-            } catch (Exception e) {
-                log.warn("Không thể xóa file trên S3 ({}) cho document {}: {}", s3Path, id, e.getMessage());
-            }
-        }
-
-        // 4. Xóa vector embedding trong Qdrant
-        try {
-            aiService.deleteDocument(id);
-        } catch (Exception e) {
-            log.warn("Không thể xóa vector Qdrant cho document {}: {}", id, e.getMessage());
-        }
-
-        // 5. Gỡ liên kết foreign key từ activity_logs sang file này để không vi phạm constraint
+        // 3. Dọn dẹp toàn bộ bản ghi liên quan trong DB trước để tránh vi phạm FK
         activityLogRepository.detachTargetFile(id);
-
-        // 6. Xóa các bản ghi citations trong lịch sử chat trỏ tới file này
         chatCitationRepository.deleteByFileId(id);
-
-        // 7. Xóa các bản ghi đánh dấu sao trỏ tới file này
         userStarredFileRepository.deleteByFileId(id);
+        userFileViewRepository.deleteByFileId(id);
+        fileExtractionRepository.deleteByFile_Id(id);
+        accessRequestRepository.deleteByFileId(id);
+        documentChunkRepository.deleteByFileId(id);
 
-        // 7.5. Xóa các bản ghi yêu cầu quyền truy cập (access_requests) trỏ tới file này
-        try {
-            accessRequestRepository.deleteByFileId(id);
-        } catch (Exception e) {
-            log.warn("Không thể xóa access_requests cho document {}: {}", id, e.getMessage());
-        }
+        // 4. Xóa FileItem và flush ngay trong transaction; chỉ xóa S3 & Qdrant sau khi DB commit thành công
+        FileItem managedFile = fileItemRepository.findById(id).orElse(file);
+        fileItemRepository.delete(managedFile);
+        fileItemRepository.flush();
 
-        // 8. Xóa các bản ghi chunks trong bảng document_chunks
-        try {
-            documentChunkRepository.deleteByFileId(id);
-        } catch (Exception e) {
-            log.warn("Không thể xóa document_chunks cho document {}: {}", id, e.getMessage());
-        }
-
-        // 9. Xóa vĩnh viễn fileItem (JPA sẽ cascade xóa versions, permissions, tags, chunks)
-        fileItemRepository.delete(file);
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        for (String s3Path : s3PathsToDelete) {
+                            try {
+                                s3FileService.deleteFile(s3Path);
+                            } catch (Exception e) {
+                                log.warn("Không thể xóa file trên S3 ({}) cho document {}: {}", s3Path, id, e.getMessage());
+                            }
+                        }
+                        try {
+                            aiService.deleteDocument(id);
+                        } catch (Exception e) {
+                            log.warn("Không thể xóa vector Qdrant cho document {}: {}", id, e.getMessage());
+                        }
+                    }
+                }
+        );
     }
 
-    @Transactional
     public void deletePermanentlyBatch(List<Long> ids) {
         if (ids == null || ids.isEmpty()) return;
+        org.springframework.transaction.support.TransactionTemplate txTemplate =
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        txTemplate.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         for (Long id : ids) {
             try {
-                deletePermanently(id);
+                txTemplate.executeWithoutResult(status -> deletePermanently(id));
             } catch (Exception e) {
                 log.warn("Failed to permanently delete file {}: {}", id, e.getMessage());
             }
         }
     }
 
-    @Transactional
     public void restoreBatch(List<Long> ids) {
         if (ids == null || ids.isEmpty()) return;
+        org.springframework.transaction.support.TransactionTemplate txTemplate =
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        txTemplate.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         for (Long id : ids) {
             try {
-                restore(id);
+                txTemplate.executeWithoutResult(status -> restore(id));
             } catch (Exception e) {
                 log.warn("Failed to restore file {}: {}", id, e.getMessage());
             }
@@ -515,10 +660,11 @@ public class FileManagementService {
     @Transactional
     public FileItemResponse moveFile(Long fileId, Long targetFolderId) {
         FileItem file = getOrThrow(fileId);
-        User currentUser = getAuthenticatedUser();
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
 
         // 1. Quyền trên file nguồn: User phải là Owner, Admin hoặc Editor được phân quyền trực tiếp
-        if (currentUser != null && !canUserMoveFile(file, currentUser)) {
+        if (!canUserMoveFile(file, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                     "Bạn không có quyền di chuyển tài liệu \"" + file.getName() + "\" do bạn không phải là người tạo file và không có quyền chỉnh sửa!");
         }
@@ -529,7 +675,7 @@ public class FileManagementService {
             targetFolder = folderRepository.findById(targetFolderId)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Thư mục đích không tồn tại"));
 
-            if (currentUser != null && !folderService.canUploadToFolder(currentUser, targetFolder)) {
+            if (!folderService.canUploadToFolder(currentUser, targetFolder)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                         "Bạn không có quyền tải lên hoặc chuyển file vào thư mục \"" + targetFolder.getName() + "\"");
             }
@@ -541,6 +687,17 @@ public class FileManagementService {
         // Nếu file đã ở sẵn trong thư mục đích -> trả về ngay
         if (Objects.equals(oldFolderId, targetFolderId)) {
             return toFileResponse(file);
+        }
+
+        Long companyId = file.getCompany() != null ? file.getCompany().getId() : null;
+        if (companyId != null && file.getName() != null) {
+            boolean duplicate = (targetFolder != null)
+                    ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, targetFolder.getId(), file.getName())
+                    : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, file.getName());
+            if (duplicate) {
+                String folderDesc = targetFolder != null ? "thư mục \"" + targetFolder.getName() + "\"" : "thư mục gốc (Drive của tôi)";
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Tệp tin \"" + file.getName() + "\" đã tồn tại trong " + folderDesc + ".");
+            }
         }
 
         file.setFolder(targetFolder);
@@ -584,8 +741,9 @@ public class FileManagementService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tên file không được để trống");
         }
         FileItem file = getOrThrow(fileId);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !canUserModifyFile(file, currentUser)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền đổi tên tài liệu này");
         }
         String oldName = file.getName();
@@ -645,7 +803,7 @@ public class FileManagementService {
                 : (f.getUploadedBy() != null ? f.getUploadedBy().getName() : "");
         String uploaderName = f.getUploadedBy() != null ? f.getUploadedBy().getName() : "";
         String uploaderEmail = f.getUploadedBy() != null ? f.getUploadedBy().getEmail() : "";
-        String updatedAt = FMT.format(f.getUpdatedAt());
+        String updatedAt = f.getUpdatedAt() != null ? FMT.format(f.getUpdatedAt()) : "";
         String size = formatBytes(f.getSizeBytes());
         List<String> tags = (f.getTags() != null)
                 ? f.getTags().stream().map(FileTag::getTag).filter(Objects::nonNull).distinct().toList()
@@ -666,14 +824,17 @@ public class FileManagementService {
                 f.getStoragePath(),
                 f.getVisibility() != null ? f.getVisibility().name() : "INHERIT",
                 tags,
-                f.getThumbnailPath()
+                f.getThumbnailPath(),
+                f.getGeneralRole() != null ? f.getGeneralRole().name() : "VIEWER",
+                f.getUploadedBy() != null ? f.getUploadedBy().getAvatarUrl() : null
         );
     }
 
     public ResponseEntity<byte[]> getThumbnail(Long id) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
         }
 
@@ -685,7 +846,7 @@ public class FileManagementService {
             byte[] bytes = s3FileService.downloadFile(file.getThumbnailPath());
             return ResponseEntity.ok()
                     .contentType(MediaType.IMAGE_JPEG)
-                    .header(HttpHeaders.CACHE_CONTROL, "public, max-age=86400")
+                    .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                     .body(bytes);
         } catch (Exception e) {
             log.warn("Cannot download thumbnail for file {}: {}", id, e.getMessage());
@@ -696,8 +857,9 @@ public class FileManagementService {
     @Transactional
     public void saveThumbnail(Long id, MultipartFile thumbnail) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !canUserModifyFile(file, currentUser)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền cập nhật tài liệu này");
         }
 
@@ -718,6 +880,11 @@ public class FileManagementService {
     @Transactional
     public FileItemResponse updateFileTags(Long id, List<String> tags) {
         FileItem file = getOrThrow(id);
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền chỉnh sửa thẻ của tài liệu này");
+        }
         file.getTags().clear();
         if (tags != null) {
             for (String t : tags) {
@@ -740,13 +907,29 @@ public class FileManagementService {
         return toFileResponse(saved);
     }
 
+    @Transactional(readOnly = true)
     public List<String> getAllTags() {
-        return fileItemRepository.findDistinctTags();
+        User currentUser = getAuthenticatedUser();
+        if (currentUser == null) return List.of();
+        return fileItemRepository.findByDeletedAtIsNull()
+                .stream()
+                .filter(f -> hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
+                .flatMap(f -> f.getTags() != null ? f.getTags().stream() : java.util.stream.Stream.empty())
+                .map(FileTag::getTag)
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
     }
 
     @Transactional
     public FileItemResponse updateVisibility(Long id, String visibilityStr) {
         FileItem file = getOrThrow(id);
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thay đổi phạm vi hiển thị tài liệu này");
+        }
         try {
             FileVisibility vis = FileVisibility.valueOf(visibilityStr.toUpperCase());
             file.setVisibility(vis);
@@ -764,12 +947,14 @@ public class FileManagementService {
         return toFileResponse(file);
     }
 
+    @Transactional
     public Map<String, String> getPreviewUrl(Long id) {
         FileItem file = getOrThrow(id);
         User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        if (currentUser == null || !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
         }
+        recordUserFileView(currentUser, file);
 
         String ext = file.getFileType() != null ? file.getFileType().toLowerCase() : "";
         String resContentType = null;
@@ -783,9 +968,17 @@ public class FileManagementService {
             presignedUrl = s3FileService.generatePresignedUrl(file.getStoragePath(), java.time.Duration.ofMinutes(30), resContentType);
         }
 
+        String fallbackStreamUrl = "/api/v1/files/" + id + "/stream";
+        try {
+            fallbackStreamUrl = org.springframework.web.servlet.support.ServletUriComponentsBuilder
+                    .fromCurrentContextPath()
+                    .path("/api/v1/files/" + id + "/stream")
+                    .toUriString();
+        } catch (Exception ignored) {}
+
         String finalUrl = (presignedUrl != null && !presignedUrl.isBlank())
                 ? presignedUrl
-                : "http://localhost:8080/api/v1/files/" + id + "/stream";
+                : fallbackStreamUrl;
 
         return Map.of(
                 "url", finalUrl,
@@ -800,8 +993,9 @@ public class FileManagementService {
 
     public ResponseEntity<?> streamFile(Long id, String rangeHeader) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem hoặc tải tài liệu này");
         }
 
@@ -826,28 +1020,47 @@ public class FileManagementService {
                     .build();
 
             long totalLength = bytes.length;
-            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                String[] ranges = rangeHeader.substring(6).split("-");
-                long start = Long.parseLong(ranges[0]);
-                long end = ranges.length > 1 && !ranges[1].isBlank() ? Long.parseLong(ranges[1]) : totalLength - 1;
-                if (start <= end && end < totalLength) {
-                    int rangeLength = (int) (end - start + 1);
-                    byte[] rangeBytes = new byte[rangeLength];
-                    System.arraycopy(bytes, (int) start, rangeBytes, 0, rangeLength);
-                    return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                            .contentType(MediaType.parseMediaType(contentType))
-                            .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
-                            .header(HttpHeaders.ACCEPT_RANGES, "bytes")
-                            .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + totalLength)
-                            .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(rangeLength))
-                            .body(rangeBytes);
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLength > 0) {
+                try {
+                    String rangeSpec = rangeHeader.substring(6).split(",")[0].trim();
+                    String[] ranges = rangeSpec.split("-", -1);
+                    if (ranges.length == 2) {
+                        long start;
+                        long end;
+                        if (ranges[0].isBlank() && !ranges[1].isBlank()) {
+                            long suffixLength = Long.parseLong(ranges[1].trim());
+                            start = Math.max(0, totalLength - suffixLength);
+                            end = totalLength - 1;
+                        } else if (!ranges[0].isBlank()) {
+                            start = Long.parseLong(ranges[0].trim());
+                            end = !ranges[1].isBlank() ? Math.min(Long.parseLong(ranges[1].trim()), totalLength - 1) : totalLength - 1;
+                        } else {
+                            start = -1;
+                            end = -1;
+                        }
+                        if (start >= 0 && start <= end && end < totalLength) {
+                            int rangeLength = (int) (end - start + 1);
+                            byte[] rangeBytes = new byte[rangeLength];
+                            System.arraycopy(bytes, (int) start, rangeBytes, 0, rangeLength);
+                            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+                                    .contentType(MediaType.parseMediaType(contentType))
+                                    .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
+                                    .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                                    .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+                                    .header(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + totalLength)
+                                    .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(rangeLength))
+                                    .body(rangeBytes);
+                        }
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Bỏ qua Range header không hợp lệ và trả về toàn bộ file
                 }
             }
 
             return ResponseEntity.ok()
                     .contentType(MediaType.parseMediaType(contentType))
                     .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
-                    .header(HttpHeaders.CACHE_CONTROL, "public, max-age=86400")
+                    .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                     .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                     .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(totalLength))
                     .body(bytes);
@@ -859,9 +1072,15 @@ public class FileManagementService {
 
     @Transactional
     public FileItemResponse uploadNewVersion(Long fileId, MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tệp phiên bản mới không được để trống");
+        }
         FileItem fileItem = getOrThrow(fileId);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !canUserModifyFile(fileItem, currentUser)) {
+        if (fileItem.getDeletedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể cập nhật phiên bản cho tài liệu đã xóa");
+        }
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(fileItem, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tải phiên bản mới cho tài liệu này");
         }
 
@@ -884,7 +1103,7 @@ public class FileManagementService {
             v1.setVersionNo(1);
             v1.setStoragePath(fileItem.getStoragePath() != null ? fileItem.getStoragePath() : filePathS3);
             v1.setSizeBytes(fileItem.getSizeBytes() != null ? fileItem.getSizeBytes() : file.getSize());
-            v1.setUploadedBy(fileItem.getUploadedBy() != null ? fileItem.getUploadedBy() : (currentUser != null ? currentUser : userRepository.findAll().get(0)));
+            v1.setUploadedBy(fileItem.getUploadedBy() != null ? fileItem.getUploadedBy() : currentUser);
             v1.setCreatedAt(fileItem.getCreatedAt());
             fileVersionRepository.save(v1);
         }
@@ -921,8 +1140,8 @@ public class FileManagementService {
     @Transactional(readOnly = true)
     public List<FileVersionResponse> getFileVersions(Long fileId) {
         FileItem fileItem = getOrThrow(fileId);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(fileItem, currentUser, PermissionLevel.VIEWER)) {
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(fileItem, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
         }
 
@@ -968,8 +1187,8 @@ public class FileManagementService {
 
     public ResponseEntity<byte[]> streamVersion(Long fileId, Long versionId) {
         FileItem file = getOrThrow(fileId);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập tài liệu này");
         }
 
@@ -994,7 +1213,7 @@ public class FileManagementService {
             return ResponseEntity.ok()
                     .contentType(MediaType.parseMediaType(contentType))
                     .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
-                    .header(HttpHeaders.CACHE_CONTROL, "public, max-age=86400")
+                    .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
                     .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                     .body(bytes);
         } catch (Exception e) {
@@ -1005,8 +1224,8 @@ public class FileManagementService {
 
     public String getFileText(Long id) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
         }
 
@@ -1106,8 +1325,9 @@ public class FileManagementService {
     @Transactional
     public FileItemResponse saveTextVersion(Long id, String content) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !canUserModifyFile(file, currentUser)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền chỉnh sửa tài liệu này");
         }
 
@@ -1137,6 +1357,7 @@ public class FileManagementService {
                 : "Drive của tôi";
         String owner = f.getUploadedBy() != null ? f.getUploadedBy().getName() : "tôi";
         String thumb = f.getThumbnailPath();
+        String avatarUrl = f.getUploadedBy() != null ? f.getUploadedBy().getAvatarUrl() : null;
 
         return new TrashItemResponse(
                 f.getId(),
@@ -1149,7 +1370,8 @@ public class FileManagementService {
                 folderName,
                 originalLocation,
                 owner,
-                thumb
+                thumb,
+                avatarUrl
         );
     }
 
@@ -1164,7 +1386,11 @@ public class FileManagementService {
     /** Lấy danh sách phân quyền của file */
     @Transactional(readOnly = true)
     public List<FilePermissionResponse> getPermissions(Long fileId) {
+        User currentUser = getAuthenticatedUser();
         FileItem file = getOrThrow(fileId);
+        if (currentUser == null || !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem phân quyền của tệp này");
+        }
         List<FilePermission> list = filePermissionRepository.findByFileId(fileId);
         if (list != null && !list.isEmpty()) {
             return list.stream().map(p -> toPermissionResponse(p, false, null)).toList();
@@ -1191,13 +1417,25 @@ public class FileManagementService {
     @Transactional
     public List<FilePermissionResponse> updatePermissions(Long fileId, FilePermissionUpdateRequest request) {
         FileItem file = getOrThrow(fileId);
+        User currentUser = requireAuthenticatedUser();
+        if (!canUserModifyFile(file, currentUser)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thay đổi phân quyền tài liệu này");
+        }
 
         if (request != null && request.visibility() != null && !request.visibility().isBlank()) {
             try {
                 file.setVisibility(FileVisibility.valueOf(request.visibility().trim().toUpperCase()));
-                fileItemRepository.save(file);
             } catch (IllegalArgumentException ignored) {}
         }
+        if (request != null && request.generalRole() != null && !request.generalRole().isBlank()) {
+            try {
+                PermissionLevel role = PermissionLevel.valueOf(request.generalRole().trim().toUpperCase());
+                if (role == PermissionLevel.VIEWER || role == PermissionLevel.EDITOR) {
+                    file.setGeneralRole(role);
+                }
+            } catch (IllegalArgumentException ignored) {}
+        }
+        fileItemRepository.save(file);
 
         filePermissionRepository.deleteByFileIdDirect(fileId);
         filePermissionRepository.flush();
@@ -1205,7 +1443,6 @@ public class FileManagementService {
         if (request != null && request.permissions() != null) {
             Set<String> seen = new HashSet<>();
             List<FilePermission> toSave = new ArrayList<>();
-            User currentUser = getAuthenticatedUser();
 
             for (FilePermissionUpdateRequest.FilePermissionItemRequest item : request.permissions()) {
                 if (item.subjectId() == null) continue;
@@ -1228,6 +1465,18 @@ public class FileManagementService {
             }
         }
 
+        activityLogManagementService.logActivity(
+                file.getCompany(),
+                getAuthenticatedUser(),
+                ActivityType.SHARE,
+                file,
+                Map.of(
+                        "action", "UPDATE_PERMISSIONS",
+                        "fileName", file.getName() != null ? file.getName() : "",
+                        "visibility", file.getVisibility() != null ? file.getVisibility().name() : "INHERIT"
+                )
+        );
+
         return getPermissions(fileId);
     }
 
@@ -1238,6 +1487,7 @@ public class FileManagementService {
     private FilePermissionResponse toPermissionResponse(FilePermission p, boolean inherited, String inheritedFromName) {
         String name = "Không xác định";
         String detail = "";
+        String avatarUrl = null;
 
         if (p.getSubjectType() == PermissionSubjectType.DEPARTMENT) {
             Department dept = departmentRepository.findById(p.getSubjectId()).orElse(null);
@@ -1250,6 +1500,7 @@ public class FileManagementService {
             if (u != null) {
                 name = u.getName() != null ? u.getName() : u.getEmail();
                 detail = u.getEmail();
+                avatarUrl = u.getAvatarUrl();
             }
         }
 
@@ -1263,13 +1514,15 @@ public class FileManagementService {
                 p.getLevel(),
                 inherited,
                 inheritedFromName,
-                p.getCreatedAt()
+                p.getCreatedAt(),
+                avatarUrl
         );
     }
 
     private FilePermissionResponse toFolderPermissionToFileResponse(Long fileId, FolderPermission fp, boolean inherited, String inheritedFromName) {
         String name = "Không xác định";
         String detail = "";
+        String avatarUrl = null;
 
         if (fp.getSubjectType() == PermissionSubjectType.DEPARTMENT) {
             Department dept = departmentRepository.findById(fp.getSubjectId()).orElse(null);
@@ -1282,6 +1535,7 @@ public class FileManagementService {
             if (u != null) {
                 name = u.getName() != null ? u.getName() : u.getEmail();
                 detail = u.getEmail();
+                avatarUrl = u.getAvatarUrl();
             }
         }
 
@@ -1295,50 +1549,43 @@ public class FileManagementService {
                 fp.getLevel(),
                 inherited,
                 inheritedFromName,
-                fp.getCreatedAt()
+                fp.getCreatedAt(),
+                avatarUrl
         );
     }
 
     public boolean hasFileAccess(FileItem file, User user, PermissionLevel requiredLevel) {
-        if (file == null) return false;
-        if (user == null) return true; // Nếu chưa có user (development/anonymous), mặc định cho phép để tránh crash
-        if (user.getRole() == UserRole.ADMIN) return true;
+        if (file == null || user == null) return false;
+        if (user.getRole() == UserRole.ADMIN) {
+            return file.getCompany() == null || user.getCompany() == null
+                    || file.getCompany().getId().equals(user.getCompany().getId());
+        }
 
         // Người tải lên là OWNER -> toàn quyền
         if (file.getUploadedBy() != null && file.getUploadedBy().getId().equals(user.getId())) {
             return true;
         }
 
+        FileVisibility visibility = file.getVisibility() != null ? file.getVisibility() : FileVisibility.INHERIT;
+
+        // PRIVATE: chỉ duy nhất người tải lên hoặc ADMIN (người tạo thư mục cha cũng không được xem)
+        if (visibility == FileVisibility.PRIVATE) {
+            return false;
+        }
+
         // Chủ sở hữu của thư mục chứa file (hoặc thư mục cha của nó) -> toàn quyền xem / quản lý file trong thư mục của mình
         if (file.getFolder() != null) {
             com.xuancong.student_management.entity.Folder currentFolder = file.getFolder();
             while (currentFolder != null) {
-                if (currentFolder.getCreatedBy() != null && currentFolder.getCreatedBy().getId().equals(user.getId())) {
+                User folderOwner = currentFolder.getOwner() != null ? currentFolder.getOwner() : currentFolder.getCreatedBy();
+                if (folderOwner != null && folderOwner.getId().equals(user.getId())) {
                     return true;
                 }
                 currentFolder = currentFolder.getParent();
             }
         }
 
-        FileVisibility visibility = file.getVisibility() != null ? file.getVisibility() : FileVisibility.INHERIT;
-
-        // PRIVATE: chỉ duy nhất người tải lên hoặc ADMIN
-        if (visibility == FileVisibility.PRIVATE) {
-            return false;
-        }
-
-        // COMPANY: mọi người cùng công ty đều có quyền xem (VIEWER)
-        if (visibility == FileVisibility.COMPANY) {
-            if (requiredLevel == PermissionLevel.VIEWER) {
-                return true;
-            }
-            if (file.getOwnerDepartment() != null && user.getDepartment() != null
-                    && file.getOwnerDepartment().getId().equals(user.getDepartment().getId())) {
-                return true;
-            }
-        }
-
-        // Kiểm tra phân quyền trực tiếp trên file (FilePermission) - Ưu tiên User trước Department
+        // Kiểm tra phân quyền trực tiếp trên file (FilePermission) trước COMPANY để quyền DENY có hiệu lực - Ưu tiên User trước Department
         List<FilePermission> permissions = filePermissionRepository.findByFileId(file.getId());
         java.util.Optional<FilePermission> userFilePerm = permissions.stream()
                 .filter(p -> p.getSubjectType() == PermissionSubjectType.USER && p.getSubjectId().equals(user.getId()))
@@ -1355,27 +1602,47 @@ public class FileManagementService {
             }
         }
 
-        // Kế thừa phân quyền từ thư mục cha nếu file đặt chế độ INHERIT
-        if (visibility == FileVisibility.INHERIT && file.getFolder() != null) {
-            Folder folder = file.getFolder();
-            if (folder.getDefaultDepartment() != null && user.getDepartment() != null
-                    && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+        // COMPANY: mọi người cùng công ty được phép theo generalRole (VIEWER hoặc EDITOR)
+        if (visibility == FileVisibility.COMPANY) {
+            boolean sameCompany = file.getCompany() != null && user.getCompany() != null
+                    && file.getCompany().getId().equals(user.getCompany().getId());
+            PermissionLevel companyLevel = file.getGeneralRole() != null ? file.getGeneralRole() : PermissionLevel.VIEWER;
+            if (sameCompany && checkLevel(companyLevel, requiredLevel)) {
                 return true;
-            }
-            List<FolderPermission> folderPermissions = folderPermissionRepository.findByFolderId(folder.getId());
-            for (FolderPermission fp : folderPermissions) {
-                if (fp.getSubjectType() == PermissionSubjectType.USER && fp.getSubjectId().equals(user.getId())) {
-                    return checkLevel(fp.getLevel(), requiredLevel);
-                }
-                if (fp.getSubjectType() == PermissionSubjectType.DEPARTMENT && user.getDepartment() != null
-                        && fp.getSubjectId().equals(user.getDepartment().getId())) {
-                    return checkLevel(fp.getLevel(), requiredLevel);
-                }
             }
         }
 
-        // Nếu cùng phòng ban sở hữu file thì cho phép xem
-        if (file.getOwnerDepartment() != null && user.getDepartment() != null
+        // Kế thừa phân quyền từ cây thư mục cha nếu file đặt chế độ INHERIT
+        if (visibility == FileVisibility.INHERIT && file.getFolder() != null) {
+            Folder curr = file.getFolder();
+            while (curr != null) {
+                List<FolderPermission> folderPermissions = folderPermissionRepository.findByFolderId(curr.getId());
+                java.util.Optional<FolderPermission> userFolderPerm = folderPermissions.stream()
+                        .filter(fp -> fp.getSubjectType() == PermissionSubjectType.USER && fp.getSubjectId().equals(user.getId()))
+                        .findFirst();
+                if (userFolderPerm.isPresent()) {
+                    return checkLevel(userFolderPerm.get().getLevel(), requiredLevel);
+                }
+                if (user.getDepartment() != null) {
+                    java.util.Optional<FolderPermission> deptFolderPerm = folderPermissions.stream()
+                            .filter(fp -> fp.getSubjectType() == PermissionSubjectType.DEPARTMENT && fp.getSubjectId().equals(user.getDepartment().getId()))
+                            .findFirst();
+                    if (deptFolderPerm.isPresent()) {
+                        return checkLevel(deptFolderPerm.get().getLevel(), requiredLevel);
+                    }
+                }
+                if (curr.getDefaultDepartment() != null && user.getDepartment() != null
+                        && curr.getDefaultDepartment().getId().equals(user.getDepartment().getId())
+                        && requiredLevel == PermissionLevel.VIEWER) {
+                    return true;
+                }
+                curr = curr.getParent();
+            }
+        }
+
+        // Nếu cùng phòng ban sở hữu file thì chỉ cho phép xem (VIEWER), không tự động cấp EDITOR
+        if (requiredLevel == PermissionLevel.VIEWER
+                && file.getOwnerDepartment() != null && user.getDepartment() != null
                 && file.getOwnerDepartment().getId().equals(user.getDepartment().getId())) {
             return true;
         }
@@ -1426,7 +1693,7 @@ public class FileManagementService {
     }
 
     private boolean checkLevel(PermissionLevel actual, PermissionLevel required) {
-        if (actual == null) return false;
+        if (actual == null || actual == PermissionLevel.DENY) return false;
         if (required == PermissionLevel.VIEWER) return true;
         return actual == PermissionLevel.EDITOR;
     }
@@ -1447,8 +1714,9 @@ public class FileManagementService {
 
     public Map<String, Object> createDownloadToken(Long id) {
         FileItem file = getOrThrow(id);
-        User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tải tài liệu này");
         }
 
@@ -1524,9 +1792,15 @@ public class FileManagementService {
     @Transactional
     public FileItemResponse copyFile(Long fileId) {
         FileItem original = getOrThrow(fileId);
+        if (original.getDeletedAt() != null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể sao chép tệp đã nằm trong thùng rác");
+        }
         User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(original, currentUser, PermissionLevel.VIEWER)) {
+        if (currentUser == null || !hasFileAccess(original, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền sao chép tài liệu này");
+        }
+        if (original.getFolder() != null && !folderService.canUploadToFolder(currentUser, original.getFolder())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tạo bản sao trong thư mục này");
         }
 
         String baseName = original.getName();
@@ -1542,7 +1816,7 @@ public class FileManagementService {
                 newStoragePath = s3FileService.copyFile(original.getStoragePath(), newKey);
             } catch (Exception e) {
                 log.error("Failed to copy S3 object for file {}: {}", fileId, e.getMessage());
-                newStoragePath = original.getStoragePath();
+                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Không thể sao chép tệp lưu trữ trên S3");
             }
         }
 
@@ -1646,12 +1920,14 @@ public class FileManagementService {
         }
     }
 
+    @Transactional
     public Map<String, Object> getOnlyOfficeConfig(Long id) {
         FileItem file = getOrThrow(id);
         User currentUser = getAuthenticatedUser();
-        if (currentUser != null && !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+        if (currentUser == null || !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
         }
+        recordUserFileView(currentUser, file);
 
         boolean canEdit = currentUser == null || hasFileAccess(file, currentUser, PermissionLevel.EDITOR);
 
@@ -1736,7 +2012,11 @@ public class FileManagementService {
     @Transactional
     public void setOnlyOfficeSaveOptions(Long fileId, com.xuancong.student_management.dto.file.OnlyOfficeSaveOptionsRequest request) {
         if (request != null) {
-            User currentUser = getAuthenticatedUser();
+            FileItem file = getOrThrow(fileId);
+            User currentUser = requireAuthenticatedUser();
+            if (!canUserModifyFile(file, currentUser)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền chỉnh sửa tài liệu này");
+            }
             log.info("Setting pending ONLYOFFICE save options for file {}: mode={}, desc={}, user={}",
                     fileId, request.getSaveMode(), request.getChangeDescription(), currentUser != null ? currentUser.getEmail() : "anonymous");
             pendingSaveOptions.put(fileId, new PendingSaveOption(request, currentUser));

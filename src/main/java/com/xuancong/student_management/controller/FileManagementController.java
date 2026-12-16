@@ -64,6 +64,17 @@ public class FileManagementController {
         return fileManagementService.streamFile(id, rangeHeader);
     }
 
+    @GetMapping("/opened")
+    public ResponseEntity<Map<String, Long>> getOpenedFilesMap() {
+        return ResponseEntity.ok(fileManagementService.getOpenedFilesMap());
+    }
+
+    @PostMapping("/{id}/open")
+    public ResponseEntity<Void> markFileOpened(@PathVariable Long id) {
+        fileManagementService.markFileOpened(id);
+        return ResponseEntity.ok().build();
+    }
+
     @GetMapping("/{id}/preview-url")
     public ResponseEntity<Map<String, String>> getPreviewUrl(@PathVariable Long id) {
         return ResponseEntity.ok(fileManagementService.getPreviewUrl(id));
@@ -197,20 +208,30 @@ public class FileManagementController {
         return ResponseEntity.noContent().build();
     }
 
+    private Long parseOptionalFolderId(Map<String, Object> body) {
+        if (body == null || body.get("folderId") == null) {
+            return null;
+        }
+        String fIdStr = body.get("folderId").toString().trim();
+        if (fIdStr.isEmpty() || fIdStr.equalsIgnoreCase("null") || fIdStr.equalsIgnoreCase("all")) {
+            return null;
+        }
+        try {
+            return Long.parseLong(fIdStr);
+        } catch (NumberFormatException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "Mã thư mục đích không hợp lệ"
+            );
+        }
+    }
+
     @PutMapping("/{id}/move")
     public ResponseEntity<FileItemResponse> moveFile(
             @PathVariable Long id,
             @RequestBody(required = false) Map<String, Object> body
     ) {
-        Long targetFolderId = null;
-        if (body != null && body.get("folderId") != null) {
-            String fIdStr = body.get("folderId").toString();
-            if (!fIdStr.isBlank() && !fIdStr.equalsIgnoreCase("null") && !fIdStr.equalsIgnoreCase("all")) {
-                try {
-                    targetFolderId = Long.parseLong(fIdStr);
-                } catch (NumberFormatException ignored) {}
-            }
-        }
+        Long targetFolderId = parseOptionalFolderId(body);
         return ResponseEntity.ok(fileManagementService.moveFile(id, targetFolderId));
     }
 
@@ -218,15 +239,7 @@ public class FileManagementController {
     public ResponseEntity<List<FileItemResponse>> moveFilesBatch(
             @RequestBody Map<String, Object> body
     ) {
-        Long targetFolderId = null;
-        if (body != null && body.get("folderId") != null) {
-            String fIdStr = body.get("folderId").toString();
-            if (!fIdStr.isBlank() && !fIdStr.equalsIgnoreCase("null") && !fIdStr.equalsIgnoreCase("all")) {
-                try {
-                    targetFolderId = Long.parseLong(fIdStr);
-                } catch (NumberFormatException ignored) {}
-            }
-        }
+        Long targetFolderId = parseOptionalFolderId(body);
         List<Long> fileIds = new ArrayList<>();
         if (body != null && body.get("fileIds") instanceof List<?> list) {
             for (Object item : list) {

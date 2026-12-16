@@ -23,12 +23,15 @@ import {
     Download,
     Clock,
     X,
+    RefreshCw,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import activityService, { ActivityLogDto } from '@/services/activity/activityService';
 import accessRequestService, { AccessRequestDto } from '@/services/access/accessRequestService';
+import fileManagementService from '@/services/files/fileManagementService';
+import { normalizeUrl } from '@/utils/api/apiClientFixed';
 import { WsNotification } from '@/hooks/useWebSocketNotification';
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import UserAvatar from '@/components/common/UserAvatar';
@@ -161,13 +164,27 @@ function getAvatarColor(name?: string) {
     return colors[Math.abs(hash) % colors.length];
 }
 
-// Format date matching Home format: e.g. "19 thg 9" or "28/09/2026"
-function formatDriveDate(dateStr: string): string {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) {
-        return dateStr;
+function parseActivityDate(dateStr?: string | null): Date | null {
+    if (!dateStr) return null;
+    const ddmmyyyy = dateStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+    if (ddmmyyyy) {
+        const day = Number(ddmmyyyy[1]);
+        const month = Number(ddmmyyyy[2]) - 1;
+        const year = Number(ddmmyyyy[3]);
+        const hour = ddmmyyyy[4] ? Number(ddmmyyyy[4]) : 0;
+        const min = ddmmyyyy[5] ? Number(ddmmyyyy[5]) : 0;
+        const parsed = new Date(year, month, day, hour, min);
+        return isNaN(parsed.getTime()) ? null : parsed;
     }
+    const date = new Date(dateStr);
+    return isNaN(date.getTime()) ? null : date;
+}
+
+// Format date matching Home format: e.g. "19 thg 9"
+function formatDriveDate(dateStr?: string | null): string {
+    if (!dateStr) return '';
+    const date = parseActivityDate(dateStr);
+    if (!date) return dateStr;
     const day = date.getDate();
     const month = date.getMonth() + 1;
     return `${day} thg ${month}`;
@@ -181,13 +198,15 @@ export default function ActivityPage() {
     const [requests, setRequests] = useState<AccessRequestDto[]>([]);
     const [liveNotifs, setLiveNotifs] = useState<WsNotification[]>([]);
     const [loading, setLoading] = useState(true);
+    const [fetchError, setFetchError] = useState<string | null>(null);
     const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
     const [showInfoPanel, setShowInfoPanel] = useState(false);
     const [visibleCount, setVisibleCount] = useState(20);
     const [activeActionMenuId, setActiveActionMenuId] = useState<string | null>(null);
 
-    // Current user state
-    const [currentUser, setCurrentUser] = useState({ name: 'Lê Xuân Công', email: 'admin@enterprise.ai' });
+    // Current user state (no hardcoded fallback identity)
+    const [currentUser, setCurrentUser] = useState<{ name: string; email: string }>({ name: '', email: '' });
+    const [authUsername, setAuthUsername] = useState<string>('');
 
     useEffect(() => {
         if (typeof window !== 'undefined') {
@@ -195,35 +214,35 @@ export default function ActivityPage() {
             if (stored) {
                 try {
                     const parsed = JSON.parse(stored);
-                    if (parsed.name || parsed.email) {
-                        setCurrentUser({
-                            name: parsed.name || 'Lê Xuân Công',
-                            email: parsed.email || 'admin@enterprise.ai',
-                        });
-                    }
+                    setCurrentUser({
+                        name: parsed.name || '',
+                        email: parsed.email || '',
+                    });
                 } catch {}
             }
-            const authUsername = window.localStorage.getItem('authUsername');
-            if (authUsername) {
-                setCurrentUser((prev) => ({ ...prev, email: authUsername }));
+            const storedAuth = window.localStorage.getItem('authUsername') || '';
+            if (storedAuth) {
+                setAuthUsername(storedAuth);
+                setCurrentUser((prev) => ({ ...prev, email: prev.email || storedAuth }));
             }
         }
     }, []);
 
-    const isMe = (nameOrEmail?: string) => {
-        if (!nameOrEmail) return true;
-        const raw = nameOrEmail.trim().toLowerCase();
-        if (raw === 'tôi' || raw === 'me' || raw === 'bạn' || raw === 'you') return true;
-
+    const isMe = (nameOrEmail?: string | null, extraEmail?: string | null) => {
         const curEmail = (currentUser?.email || '').trim().toLowerCase();
         const curName = (currentUser?.name || '').trim().toLowerCase();
-        const authUser = (typeof window !== 'undefined' ? window.localStorage.getItem('authUsername') || '' : '').trim().toLowerCase();
+        const authUser = authUsername.trim().toLowerCase();
 
-        if (curEmail && (raw === curEmail || raw.includes(curEmail) || curEmail.startsWith(raw) || curEmail.includes(raw))) return true;
-        if (authUser && (raw === authUser || raw.includes(authUser) || authUser.startsWith(raw) || authUser.includes(raw))) return true;
-        if (curName && (raw === curName || raw.includes(curName) || curName.includes(raw))) return true;
-        if (raw.includes('lê xuân công') || raw.includes('admin') || raw.includes('cong')) return true;
-
+        if (extraEmail) {
+            const e = extraEmail.trim().toLowerCase();
+            if ((curEmail && e === curEmail) || (authUser && e === authUser)) return true;
+        }
+        if (!nameOrEmail) return false;
+        const raw = nameOrEmail.trim().toLowerCase();
+        if (raw === 'tôi' || raw === 'me' || raw === 'bạn' || raw === 'you') return true;
+        if (curEmail && raw === curEmail) return true;
+        if (authUser && raw === authUser) return true;
+        if (curName && raw === curName) return true;
         return false;
     };
 
@@ -251,15 +270,28 @@ export default function ActivityPage() {
     // Load logs and pending requests
     const fetchData = async () => {
         setLoading(true);
+        setFetchError(null);
         try {
-            const [logsData, reqsData] = await Promise.all([
-                activityService.getActivityLogs().catch(() => []),
-                accessRequestService.getPendingRequests().catch(() => []),
+            const [logsRes, reqsRes] = await Promise.allSettled([
+                activityService.getActivityLogs(),
+                accessRequestService.getPendingRequests(),
             ]);
-            setLogs(logsData);
-            setRequests(reqsData);
+            if (logsRes.status === 'fulfilled') {
+                setLogs(logsRes.value || []);
+            } else {
+                setLogs([]);
+                setFetchError('Không thể tải nhật ký hoạt động');
+                toast.error('Không thể tải nhật ký hoạt động');
+            }
+            if (reqsRes.status === 'fulfilled') {
+                setRequests(reqsRes.value || []);
+            } else {
+                setRequests([]);
+            }
         } catch (err) {
             console.error('Failed to load activity data:', err);
+            setFetchError('Lỗi kết nối máy chủ');
+            toast.error('Lỗi kết nối máy chủ');
         } finally {
             setLoading(false);
         }
@@ -319,12 +351,27 @@ export default function ActivityPage() {
             });
         });
 
-        // 2. Real-time notifications
+        // 2. Real-time notifications (map đúng theo notif.type & khử trùng lặp cơ bản)
         liveNotifs.forEach((notif) => {
-            const date = new Date(notif.timestamp || Date.now());
+            const date = parseActivityDate(notif.timestamp) || new Date();
             const isUploaderMe = isMe(notif.uploaderName);
             const actor = isUploaderMe ? 'Bạn' : (notif.uploaderName?.includes('@') ? notif.uploaderName.split('@')[0] : (notif.uploaderName || 'Người dùng'));
             const owner = isUploaderMe ? 'tôi' : actor;
+
+            const nType = (notif.type || '').toUpperCase();
+            let wsAction = `${actor} đã chia sẻ`;
+            let wsLocation = notif.folderName || 'Được chia sẻ với tôi';
+            if (nType === 'UPLOAD') {
+                wsAction = `${actor} đã tải lên`;
+                wsLocation = notif.folderName || 'Drive của tôi';
+            } else if (nType === 'ACCESS_REQUEST') {
+                wsAction = `${actor} yêu cầu quyền truy cập`;
+                wsLocation = notif.folderName || 'Yêu cầu quyền';
+            } else if (nType === 'ACCESS_APPROVED') {
+                wsAction = `${actor} đã duyệt quyền truy cập`;
+            } else if (nType === 'ACCESS_REJECTED') {
+                wsAction = `${actor} đã từ chối yêu cầu quyền`;
+            }
 
             result.push({
                 id: `ws-${notif.id}`,
@@ -333,16 +380,16 @@ export default function ActivityPage() {
                 name: notif.fileName || 'Tài liệu mới',
                 fileId: notif.fileId,
                 fileType: 'file',
-                actionText: `${actor} đã chia sẻ`,
+                actionText: wsAction,
                 actorName: actor,
                 ownerName: owner,
-                location: notif.folderName || 'Shared with me',
+                location: wsLocation,
                 timestamp: formatDriveDate(date.toISOString()),
                 rawTime: date.getTime(),
             });
         });
 
-        // 3. Activity Logs from backend
+        // 3. Activity Logs from backend (ưu tiên createdAtIso để parse & sort chính xác)
         logs.forEach((log) => {
             let actionLabel = 'đã thao tác';
             const logType = (log.type || '').toLowerCase();
@@ -360,12 +407,14 @@ export default function ActivityPage() {
                 actionLabel = log.action;
             }
 
-            const rawTime = log.timestamp ? new Date(log.timestamp).getTime() : 0;
-            const isActorMe = isMe(log.actorName);
-            const actor = isActorMe ? 'Bạn' : (log.actorName?.includes('@') ? log.actorName.split('@')[0] : (log.actorName || 'Bạn'));
+            const dateSource = log.createdAtIso || log.timestamp;
+            const parsedDate = parseActivityDate(dateSource);
+            const rawTime = parsedDate ? parsedDate.getTime() : 0;
+            const isActorMe = isMe(log.actorName, log.actorEmail);
+            const actor = isActorMe ? 'Bạn' : (log.actorName?.includes('@') ? log.actorName.split('@')[0] : (log.actorName || 'Người dùng'));
 
-            const isOwnerMe = isMe(log.ownerName || log.actorName);
-            const owner = isOwnerMe ? 'tôi' : (log.ownerName?.includes('@') ? log.ownerName.split('@')[0] : (log.ownerName || 'tôi'));
+            const isOwnerMe = isMe(log.ownerName || log.actorName, log.ownerName ? null : log.actorEmail);
+            const owner = isOwnerMe ? 'tôi' : (log.ownerName?.includes('@') ? log.ownerName.split('@')[0] : (log.ownerName || actor));
 
             result.push({
                 id: `log-${log.id}`,
@@ -377,21 +426,44 @@ export default function ActivityPage() {
                 actionText: `${actor} ${actionLabel}`,
                 actorName: actor,
                 ownerName: owner,
-                location: log.location || (log.type === 'share' ? 'Shared with me' : 'Drive của tôi'),
-                timestamp: formatDriveDate(log.timestamp),
-                rawTime: isNaN(rawTime) ? 0 : rawTime,
+                location: log.location || (log.type === 'share' ? 'Được chia sẻ với tôi' : 'Drive của tôi'),
+                timestamp: formatDriveDate(dateSource),
+                rawTime,
             });
         });
 
         // Sort descending by time
         return result.sort((a, b) => b.rawTime - a.rawTime);
-    }, [requests, liveNotifs, logs, currentUser]);
+    }, [requests, liveNotifs, logs, currentUser, authUsername]);
+
+    const filteredItems = unifiedItems;
 
     const handleOpenFile = (item: UnifiedActivityItem) => {
-        if (item.fileId) {
-            router.push('/files');
+        if (item.kind === 'REQUEST') {
+            router.push('/access-requests');
+        } else if (item.fileId) {
+            router.push(`/files?fileId=${item.fileId}`);
         } else {
             router.push('/files');
+        }
+    };
+
+    const handleDownloadFile = async (fileId: string | number, fileName: string) => {
+        try {
+            toast.loading('Đang tạo liên kết tải xuống...', { id: `act-dl-${fileId}` });
+            const res = await fileManagementService.createDownloadToken(fileId);
+            const targetUrl = res.directUrl || (res.downloadUrl ? normalizeUrl(res.downloadUrl) : '');
+            if (!targetUrl) throw new Error('Không tìm thấy liên kết tải xuống');
+            const a = document.createElement('a');
+            a.href = targetUrl;
+            a.download = res.fileName || fileName || 'file';
+            a.target = '_blank';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            toast.success(`Đang tải xuống "${res.fileName || fileName}"`, { id: `act-dl-${fileId}` });
+        } catch (err: any) {
+            toast.error('Lỗi tải xuống: ' + (err?.message || 'Không thể tải tệp'), { id: `act-dl-${fileId}` });
         }
     };
 
@@ -403,18 +475,29 @@ export default function ActivityPage() {
                     <h1 className="text-[20px] font-normal text-[#1f1f1f] dark:text-slate-100 tracking-normal select-none">
                         Activity
                     </h1>
-                    <button
-                        type="button"
-                        onClick={() => setShowInfoPanel(!showInfoPanel)}
-                        className={`p-1.5 rounded-full transition cursor-pointer ${
-                            showInfoPanel
-                                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600'
-                                : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800'
-                        }`}
-                        title="Chi tiết & Hoạt động"
-                    >
-                        <Info className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={fetchData}
+                            disabled={loading}
+                            className="p-1.5 rounded-full text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
+                            title="Làm mới"
+                        >
+                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setShowInfoPanel(!showInfoPanel)}
+                            className={`p-1.5 rounded-full transition cursor-pointer ${
+                                showInfoPanel
+                                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600'
+                                    : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800'
+                            }`}
+                            title="Chi tiết & Hoạt động"
+                        >
+                            <Info className="w-4 h-4" />
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -474,7 +557,11 @@ export default function ActivityPage() {
                                     </div>
                                 ))}
                             </div>
-                        ) : unifiedItems.length === 0 ? (
+                        ) : fetchError && filteredItems.length === 0 ? (
+                            <div className="py-10 text-center text-red-500 text-xs">
+                                {fetchError}
+                            </div>
+                        ) : filteredItems.length === 0 ? (
                             <div className="py-10 text-center text-gray-500 text-xs">
                                 Không tìm thấy hoạt động nào.
                             </div>
@@ -492,16 +579,12 @@ export default function ActivityPage() {
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-gray-100/80 dark:divide-slate-800/60 text-[12.5px]">
-                                        {unifiedItems.slice(0, visibleCount).map((item) => {
+                                        {filteredItems.slice(0, visibleCount).map((item) => {
                                             const ext = (item.fileType || item.name.split('.').pop() || '').toLowerCase();
                                             const config = getFileTypeConfig(ext);
                                             const Icon = config.icon;
                                             const isOwnerMe = item.ownerName === 'tôi' || isMe(item.ownerName);
-                                            const ownerDisplay = isOwnerMe ? 'tôi' : (item.ownerName ? (item.ownerName.includes('@') ? item.ownerName.split('@')[0] : item.ownerName) : 'tôi');
-                                            const avatarClass = isOwnerMe ? 'bg-[#0b57d0] text-white' : getAvatarColor(ownerDisplay);
-                                            const initial = isOwnerMe
-                                                ? (currentUser?.name ? currentUser.name.trim()[0].toUpperCase() : 't')
-                                                : (ownerDisplay ? ownerDisplay.trim()[0].toUpperCase() : 'U');
+                                            const ownerDisplay = isOwnerMe ? 'tôi' : (item.ownerName ? (item.ownerName.includes('@') ? item.ownerName.split('@')[0] : item.ownerName) : 'Người dùng');
 
                                             return (
                                                 <tr
@@ -542,6 +625,8 @@ export default function ActivityPage() {
                                                         <div className="flex items-center gap-1.5 min-w-0">
                                                             <UserAvatar
                                                                 name={ownerDisplay}
+                                                                email={(item as any).actorEmail}
+                                                                avatarUrl={(item as any).actorAvatarUrl}
                                                                 isCurrentUser={isOwnerMe}
                                                                 size="xs"
                                                             />
@@ -573,17 +658,7 @@ export default function ActivityPage() {
                                                                 {item.fileId && (
                                                                     <button
                                                                         type="button"
-                                                                        onClick={() => {
-                                                                            const url = `http://localhost:8080/api/v1/files/${item.fileId}/stream`;
-                                                                            const a = document.createElement('a');
-                                                                            a.href = url;
-                                                                            a.download = item.name;
-                                                                            a.target = '_blank';
-                                                                            document.body.appendChild(a);
-                                                                            a.click();
-                                                                            document.body.removeChild(a);
-                                                                            toast.success('Đang tải xuống tệp');
-                                                                        }}
+                                                                        onClick={() => handleDownloadFile(item.fileId!, item.name)}
                                                                         className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
                                                                         title="Tải xuống"
                                                                     >
@@ -659,7 +734,7 @@ export default function ActivityPage() {
                                 </table>
 
                                 {/* Xem thêm button matching Home */}
-                                {unifiedItems.length > visibleCount && (
+                                {filteredItems.length > visibleCount && (
                                     <div className="pt-2">
                                         <button
                                             type="button"
@@ -673,17 +748,14 @@ export default function ActivityPage() {
                             </div>
                         ) : (
                             /* GRID VIEW matching Home's grid cards */
+                            <>
                             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3.5">
-                                {unifiedItems.slice(0, visibleCount).map((item) => {
+                                {filteredItems.slice(0, visibleCount).map((item) => {
                                     const ext = (item.fileType || item.name.split('.').pop() || '').toLowerCase();
                                     const config = getFileTypeConfig(ext);
                                     const Icon = config.icon;
                                     const isOwnerMe = item.ownerName === 'tôi' || isMe(item.ownerName);
-                                    const ownerDisplay = isOwnerMe ? 'tôi' : (item.ownerName ? (item.ownerName.includes('@') ? item.ownerName.split('@')[0] : item.ownerName) : 'tôi');
-                                    const avatarClass = isOwnerMe ? 'bg-[#0b57d0] text-white' : getAvatarColor(ownerDisplay);
-                                    const initial = isOwnerMe
-                                        ? (currentUser?.name ? currentUser.name.trim()[0].toUpperCase() : 't')
-                                        : (ownerDisplay ? ownerDisplay.trim()[0].toUpperCase() : 'U');
+                                    const ownerDisplay = isOwnerMe ? 'tôi' : (item.ownerName ? (item.ownerName.includes('@') ? item.ownerName.split('@')[0] : item.ownerName) : 'Người dùng');
 
                                     return (
                                         <div
@@ -707,17 +779,59 @@ export default function ActivityPage() {
                                                             {item.name}
                                                         </span>
                                                     </div>
-                                                    <button
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            handleOpenFile(item);
-                                                        }}
-                                                        className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 hover:bg-gray-200/60 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
-                                                        title="Tùy chọn khác"
-                                                    >
-                                                        <MoreVertical className="w-3.5 h-3.5 pointer-events-none" />
-                                                    </button>
+                                                    <div className="relative action-menu-container shrink-0" onClick={(e) => e.stopPropagation()}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setActiveActionMenuId(activeActionMenuId === item.id ? null : item.id)}
+                                                            className="p-1 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-slate-200 hover:bg-gray-200/60 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                                                            title="Tùy chọn khác"
+                                                        >
+                                                            <MoreVertical className="w-3.5 h-3.5 pointer-events-none" />
+                                                        </button>
+                                                        {activeActionMenuId === item.id && (
+                                                            <div className="absolute right-0 top-full mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-xl py-1.5 z-50 text-left text-xs animate-in fade-in zoom-in-95 duration-100">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        handleOpenFile(item);
+                                                                        setActiveActionMenuId(null);
+                                                                    }}
+                                                                    className="w-full px-3.5 py-2 flex items-center gap-2 hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 transition cursor-pointer"
+                                                                >
+                                                                    <ExternalLink className="w-3.5 h-3.5 text-gray-500" />
+                                                                    <span>{item.kind === 'REQUEST' ? 'Đi tới duyệt quyền' : 'Mở tệp'}</span>
+                                                                </button>
+                                                                {item.fileId && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            handleDownloadFile(item.fileId!, item.name);
+                                                                            setActiveActionMenuId(null);
+                                                                        }}
+                                                                        className="w-full px-3.5 py-2 flex items-center gap-2 hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 transition cursor-pointer"
+                                                                    >
+                                                                        <Download className="w-3.5 h-3.5 text-gray-500" />
+                                                                        <span>Tải xuống</span>
+                                                                    </button>
+                                                                )}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        navigator.clipboard.writeText(
+                                                                            window.location.origin +
+                                                                                (item.fileId ? `/files?fileId=${item.fileId}` : '/files')
+                                                                        );
+                                                                        toast.success('Đã sao chép liên kết!');
+                                                                        setActiveActionMenuId(null);
+                                                                    }}
+                                                                    className="w-full px-3.5 py-2 flex items-center gap-2 hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 transition cursor-pointer"
+                                                                >
+                                                                    <Share2 className="w-3.5 h-3.5 text-gray-500" />
+                                                                    <span>Sao chép đường dẫn</span>
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
                                                 </div>
 
                                                 {/* Preview box */}
@@ -737,6 +851,8 @@ export default function ActivityPage() {
                                             <div className="mt-1 flex items-center gap-2 min-w-0">
                                                 <UserAvatar
                                                     name={ownerDisplay}
+                                                    email={(item as any).actorEmail}
+                                                    avatarUrl={(item as any).actorAvatarUrl}
                                                     isCurrentUser={isOwnerMe}
                                                     size="sm"
                                                 />
@@ -751,6 +867,18 @@ export default function ActivityPage() {
                                     );
                                 })}
                             </div>
+                            {filteredItems.length > visibleCount && (
+                                <div className="pt-3">
+                                    <button
+                                        type="button"
+                                        onClick={() => setVisibleCount((prev) => prev + 15)}
+                                        className="text-[12px] font-medium text-[#0b57d0] dark:text-blue-400 hover:underline cursor-pointer py-1"
+                                    >
+                                        Xem thêm
+                                    </button>
+                                </div>
+                            )}
+                            </>
                         )}
                     </div>
                 </div>
@@ -785,7 +913,7 @@ export default function ActivityPage() {
                                     <span className="font-semibold text-amber-600">{requests.length}</span>
                                 </div>
                                 <div className="flex justify-between py-1.5 border-b border-gray-100 dark:border-slate-800">
-                                    <span className="text-gray-500">Thao tác tải lên & cập nhật:</span>
+                                    <span className="text-gray-500">Tổng nhật ký hoạt động:</span>
                                     <span className="font-semibold text-gray-800 dark:text-slate-200">
                                         {logs.length}
                                     </span>

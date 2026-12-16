@@ -331,6 +331,8 @@ export default function SettingsPage() {
                                                     <img
                                                         src={avatarUrl}
                                                         alt={name}
+                                                        referrerPolicy="no-referrer"
+                                                        onError={() => setAvatarUrl('')}
                                                         className="w-full h-full object-cover"
                                                     />
                                                 ) : (

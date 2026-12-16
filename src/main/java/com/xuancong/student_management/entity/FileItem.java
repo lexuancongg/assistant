@@ -1,6 +1,7 @@
 package com.xuancong.student_management.entity;
 
 import com.xuancong.student_management.entity.enums.FileVisibility;
+import com.xuancong.student_management.entity.enums.PermissionLevel;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -57,6 +58,10 @@ public class FileItem {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private FileVisibility visibility = FileVisibility.INHERIT;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "general_role", length = 20)
+    private PermissionLevel generalRole = PermissionLevel.VIEWER;
 
     @Column(name = "current_version_id")
     private Long currentVersionId;

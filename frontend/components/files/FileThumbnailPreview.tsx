@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import fileManagementService from '@/services/files/fileManagementService';
 import { generateThumbnailFromBuffer } from '@/utils/thumbnailGenerator';
+import { API_ROOT } from '@/utils/api/apiClientFixed';
 
 export interface FileThumbnailPreviewProps {
     id?: number | string;
@@ -91,7 +92,7 @@ async function renderPdfPage1ToImage(fileId: number | string): Promise<string | 
             const headers: Record<string, string> = {};
             if (token) headers['Authorization'] = `Bearer ${token}`;
 
-            const response = await fetch(`http://localhost:8080/api/v1/files/${fileId}/stream`, { headers });
+            const response = await fetch(`${API_ROOT}/api/v1/files/${fileId}/stream`, { headers });
             if (!response.ok) {
                 pdfThumbnailCache.set(key, '');
                 return null;
@@ -178,7 +179,7 @@ export default function FileThumbnailPreview({
     });
 
     useEffect(() => {
-        if (!id) {
+        if (!id || isImage) {
             setThumbnailLoading(false);
             return;
         }
@@ -199,7 +200,7 @@ export default function FileThumbnailPreview({
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
         // 1. Check if backend already has pre-rendered thumbnail on S3
-        fetch(`http://localhost:8080/api/v1/files/${id}/thumbnail`, { headers })
+        fetch(`${API_ROOT}/api/v1/files/${id}/thumbnail`, { headers })
             .then(async (res) => {
                 if (res.ok) {
                     const blob = await res.blob();
@@ -223,7 +224,7 @@ export default function FileThumbnailPreview({
                 if (!thumbnailGenerating.has(key)) {
                     thumbnailGenerating.add(key);
                     try {
-                        const streamRes = await fetch(`http://localhost:8080/api/v1/files/${id}/stream`, { headers });
+                        const streamRes = await fetch(`${API_ROOT}/api/v1/files/${id}/stream`, { headers });
                         if (!streamRes.ok) {
                             serverThumbnailCache.set(key, '');
                             if (active) setThumbnailLoading(false);
@@ -331,6 +332,7 @@ export default function FileThumbnailPreview({
         }
 
         let active = true;
+        let createdObjectUrl: string | null = null;
         const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
         const headers: Record<string, string> = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -338,7 +340,7 @@ export default function FileThumbnailPreview({
         setImageLoading(true);
         setImageError(false);
 
-        fetch(`http://localhost:8080/api/v1/files/${id}/stream`, { headers })
+        fetch(`${API_ROOT}/api/v1/files/${id}/stream`, { headers })
             .then(async (res) => {
                 if (!res.ok) {
                     imageFailedCache.add(key);
@@ -346,8 +348,8 @@ export default function FileThumbnailPreview({
                 }
                 const blob = await res.blob();
                 if (active) {
-                    const objectUrl = URL.createObjectURL(blob);
-                    setImageUrl(objectUrl);
+                    createdObjectUrl = URL.createObjectURL(blob);
+                    setImageUrl(createdObjectUrl);
                     setImageLoading(false);
                 }
             })
@@ -361,7 +363,7 @@ export default function FileThumbnailPreview({
 
         return () => {
             active = false;
-            if (imageUrl) URL.revokeObjectURL(imageUrl);
+            if (createdObjectUrl) URL.revokeObjectURL(createdObjectUrl);
         };
     }, [id, isImage]);
 

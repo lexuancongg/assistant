@@ -8,6 +8,7 @@ import java.util.UUID;
 
 public record FolderPermissionUpdateRequest(
     String accessScope,
+    String generalRole,
     Long ownerId,
     List<FolderPermissionItemRequest> permissions
 ) {

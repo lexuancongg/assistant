@@ -13,8 +13,11 @@ import java.util.Optional;
 @Repository
 public interface UserStarredFileRepository extends JpaRepository<UserStarredFile, Long> {
 
-    @Query("SELECT s.file.id FROM UserStarredFile s WHERE s.user.id = :userId")
+    @Query("SELECT s.file.id FROM UserStarredFile s WHERE s.user.id = :userId AND s.file.deletedAt IS NULL")
     List<Long> findStarredFileIdsByUserId(@Param("userId") Long userId);
+
+    @Query("SELECT s FROM UserStarredFile s JOIN FETCH s.file f LEFT JOIN FETCH f.folder LEFT JOIN FETCH f.uploadedBy LEFT JOIN FETCH f.ownerDepartment LEFT JOIN FETCH f.company WHERE s.user.id = :userId AND f.deletedAt IS NULL")
+    List<UserStarredFile> findActiveStarredEntriesByUserId(@Param("userId") Long userId);
 
     Optional<UserStarredFile> findByUserIdAndFileId(Long userId, Long fileId);
 

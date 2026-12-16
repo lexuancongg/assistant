@@ -29,6 +29,27 @@ export function getFileLastOpened(fileId: string | number): number | null {
     }
 }
 
+export function syncOpenedFiles(serverMap: Record<string, number> | null | undefined): void {
+    if (typeof window === 'undefined' || !serverMap || typeof serverMap !== 'object') return;
+    try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        const localData: Record<string, number> = raw ? JSON.parse(raw) : {};
+        let changed = false;
+        for (const [id, ts] of Object.entries(serverMap)) {
+            if (typeof ts === 'number' && (!localData[id] || ts > localData[id])) {
+                localData[id] = ts;
+                changed = true;
+            }
+        }
+        if (changed) {
+            window.localStorage.setItem(STORAGE_KEY, JSON.stringify(localData));
+            window.dispatchEvent(new CustomEvent('file_opened_history_updated'));
+        }
+    } catch {
+        // Ignore storage errors
+    }
+}
+
 export function getAllOpenedFiles(): Record<string, number> {
     if (typeof window === 'undefined') return {};
     try {

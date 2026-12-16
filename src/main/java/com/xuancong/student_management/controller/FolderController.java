@@ -30,30 +30,36 @@ public class FolderController {
 
     @GetMapping
     public ResponseEntity<List<FolderResponse>> getFolderTree() {
-        User currentUser = null;
-        try {
-            currentUser = getCurrentUser();
-        } catch (Exception ignored) {
+        User currentUser = getCurrentUser();
+        if (currentUser == null) {
+            return ResponseEntity.status(org.springframework.http.HttpStatus.UNAUTHORIZED).build();
         }
         return ResponseEntity.ok(folderService.getTree(currentUser));
     }
 
+    @GetMapping("/shared-with-me")
+    public ResponseEntity<List<FolderResponse>> getSharedWithMeFolders() {
+        User currentUser = getCurrentUser();
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(folderService.getSharedWithMeFolders(currentUser));
+    }
+
         @GetMapping("/{id}/public-info")
     public ResponseEntity<java.util.Map<String, Object>> getFolderPublicInfo(@PathVariable Long id) {
-        return ResponseEntity.ok(folderService.getFolderPublicInfo(id));
+        return ResponseEntity.ok(folderService.getFolderPublicInfo(id, getCurrentUser()));
     }
 
     @GetMapping("/{folderId}")
     public ResponseEntity<FolderResponse> getFolderById(@PathVariable Long folderId) {
-        User currentUser = null;
-        try {
-            currentUser = getCurrentUser();
-        } catch (Exception ignored) {
-        }
+        User currentUser = getCurrentUser();
         Folder folder = folderService.getById(folderId, currentUser);
         boolean canUpload = folderService.canUploadToFolder(currentUser, folder);
         boolean canManageOwner = folderService.canManageOwner(currentUser, folder);
-        return ResponseEntity.ok(FolderResponse.from(folder, canUpload, canManageOwner));
+        User effectiveOwner = folderService.resolveEffectiveOwner(folder);
+        boolean hasExplicitOwner = folderService.hasExplicitOrInheritedOwner(folder);
+        return ResponseEntity.ok(FolderResponse.from(folder, canUpload, canManageOwner, effectiveOwner, hasExplicitOwner));
     }
 
     @PostMapping
@@ -61,6 +67,23 @@ public class FolderController {
         User currentUser = getCurrentUser();
         Folder folder = folderService.create(request, currentUser);
         return ResponseEntity.status(HttpStatus.CREATED).body(FolderResponse.from(folder));
+    }
+
+    @GetMapping("/{folderId}/download")
+    public ResponseEntity<byte[]> downloadFolder(@PathVariable Long folderId) {
+        User currentUser = getCurrentUser();
+        var folder = folderService.getById(folderId, currentUser);
+        byte[] zipBytes = folderService.downloadFolderAsZip(folderId, currentUser);
+        String safeName = (folder != null && folder.getName() != null && !folder.getName().isBlank())
+                ? folder.getName().replace("\"", "").replaceAll("[\\r\\n/\\\\]", "_")
+                : "folder_" + folderId;
+        String encodedName = java.net.URLEncoder.encode(safeName + ".zip", java.nio.charset.StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        return ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_TYPE, "application/zip")
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"folder.zip\"; filename*=UTF-8''" + encodedName)
+                .body(zipBytes);
     }
 
     @PutMapping("/{folderId}/rename")
@@ -82,7 +105,8 @@ public class FolderController {
 
     @GetMapping("/{folderId}/permissions")
     public ResponseEntity<List<FolderPermissionResponse>> getPermissions(@PathVariable Long folderId) {
-        return ResponseEntity.ok(folderService.getPermissions(folderId));
+        User currentUser = getCurrentUser();
+        return ResponseEntity.ok(folderService.getPermissions(folderId, currentUser));
     }
 
     @PutMapping("/{folderId}/permissions")

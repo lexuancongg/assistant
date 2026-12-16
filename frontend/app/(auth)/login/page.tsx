@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Mail, Lock, Eye, EyeOff, Loader2, ShieldCheck } from "lucide-react";
+import { motion } from "framer-motion";
+import { Mail, Lock, Eye, EyeOff, Loader2 } from "lucide-react";
 import authenticationService from "@/services/auth/authenticationService";
 import { AuthRequest } from "@/models/auth/authRequest";
 import { LoginResponse } from "@/models/auth/loginResponse";
@@ -33,6 +34,24 @@ export default function LoginPage() {
         document.body.appendChild(script);
     }, []);
 
+    const resolveErrorMessage = async (err: any, fallback: string): Promise<string> => {
+        try {
+            if (err instanceof Response) {
+                const json = await err.json().catch(() => null);
+                if (json?.message) return json.message;
+            } else if (err?.response?.data?.message) {
+                return err.response.data.message;
+            } else if (err?.message) {
+                return err.message;
+            } else if (typeof err === "string" && err.trim()) {
+                return err;
+            }
+        } catch {
+            // fallback
+        }
+        return fallback;
+    };
+
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
         if (loading) return;
@@ -45,23 +64,11 @@ export default function LoginPage() {
         };
 
         try {
-            const response = await authenticationService.login(authRequest);
+            const response = await authenticationService.login(authRequest, rememberMe);
             toast.success("Đăng nhập thành công!");
             handleLoginSuccess(response);
         } catch (res: any) {
-            let errorMsg = "Tài khoản hoặc mật khẩu không chính xác.";
-            try {
-                if (res?.message) {
-                    errorMsg = res.message;
-                } else if (res instanceof Response) {
-                    const json = await res.json().catch(() => null);
-                    if (json?.message) errorMsg = json.message;
-                } else if (typeof res === "string") {
-                    errorMsg = res;
-                }
-            } catch {
-                // fallback
-            }
+            let errorMsg = await resolveErrorMessage(res, "Tài khoản hoặc mật khẩu không chính xác.");
 
             // Chuẩn hóa câu thông báo lỗi thân thiện cho người dùng
             if (
@@ -104,21 +111,7 @@ export default function LoginPage() {
                                 handleLoginSuccess(response);
                             } catch (error: any) {
                                 console.error("Google login error:", error);
-                                let errorMsg = "Không thể xác thực tài khoản Google với hệ thống.";
-                                try {
-                                    if (error instanceof Response) {
-                                        const json = await error.json().catch(() => null);
-                                        if (json?.message) errorMsg = json.message;
-                                    } else if (error?.response?.data?.message) {
-                                        errorMsg = error.response.data.message;
-                                    } else if (error?.message) {
-                                        errorMsg = error.message;
-                                    } else if (typeof error === "string") {
-                                        errorMsg = error;
-                                    }
-                                } catch {
-                                    // fallback
-                                }
+                                const errorMsg = await resolveErrorMessage(error, "Không thể xác thực tài khoản Google với hệ thống.");
                                 toast.error(errorMsg, { duration: 6000 });
                             } finally {
                                 setIsGoogleLoading(false);
@@ -146,53 +139,53 @@ export default function LoginPage() {
     };
 
     return (
-        <div className="min-h-screen w-full flex items-center justify-center bg-[#f8fafc] px-4 py-12 font-sans select-none">
-            <div className="w-full max-w-[460px]">
-                {/* Main Card */}
-                <div className="bg-white rounded-2xl border border-slate-100 p-8 sm:p-10 shadow-[0_4px_25px_rgba(0,0,0,0.06)]">
-                    {/* Brand Header */}
-                    <div className="flex flex-col items-center text-center mb-7">
-                        {/* Enterprise AI Assistant Logo */}
-                        <div className="mb-4">
-                            <svg className="w-14 h-14" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                <defs>
-                                    <linearGradient id="entLoginLogoBg" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-                                        <stop offset="0%" stopColor="#1D4ED8" />
-                                        <stop offset="50%" stopColor="#2563EB" />
-                                        <stop offset="100%" stopColor="#4F46E5" />
-                                    </linearGradient>
-                                    <linearGradient id="entLoginDocGrad" x1="9" y1="8" x2="25" y2="28" gradientUnits="userSpaceOnUse">
-                                        <stop offset="0%" stopColor="#FFFFFF" />
-                                        <stop offset="100%" stopColor="#EEF2FF" />
-                                    </linearGradient>
-                                    <linearGradient id="entLoginFoldGrad" x1="18" y1="7" x2="25" y2="14" gradientUnits="userSpaceOnUse">
-                                        <stop offset="0%" stopColor="#93C5FD" />
-                                        <stop offset="100%" stopColor="#3B82F6" />
-                                    </linearGradient>
-                                </defs>
-                                <rect x="1" y="1" width="34" height="34" rx="10" fill="url(#entLoginLogoBg)" stroke="rgba(255, 255, 255, 0.22)" strokeWidth="1" />
-                                <path d="M10 8.5C10 7.67 10.67 7 11.5 7H19.5L26 13.5V26.5C26 27.33 25.33 28 24.5 28H11.5C10.67 28 10 27.33 10 26.5V8.5Z" fill="url(#entLoginDocGrad)" />
-                                <path d="M19.5 7V12C19.5 12.83 20.17 13.5 21 13.5H26" fill="url(#entLoginFoldGrad)" opacity="0.9" />
-                                <rect x="13" y="16" width="6" height="2" rx="1" fill="#2563EB" />
-                                <rect x="13" y="19.5" width="10" height="2" rx="1" fill="#94A3B8" />
-                                <rect x="13" y="23" width="7" height="2" rx="1" fill="#CBD5E1" />
-                            </svg>
-                        </div>
+        <div className="relative min-h-screen w-full flex items-center justify-center overflow-hidden bg-gradient-to-br from-slate-50 via-blue-50/40 to-indigo-50/50 px-4 py-12 font-sans select-none">
+            {/* Subtle animated ambient background */}
+            <div className="pointer-events-none absolute inset-0 overflow-hidden">
+                <motion.div
+                    animate={{ x: [0, 30, 0], y: [0, -24, 0], scale: [1, 1.08, 1] }}
+                    transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
+                    className="absolute -top-28 -left-24 h-96 w-96 rounded-full bg-blue-400/15 blur-3xl"
+                />
+                <motion.div
+                    animate={{ x: [0, -28, 0], y: [0, 26, 0], scale: [1, 1.06, 1] }}
+                    transition={{ duration: 16, repeat: Infinity, ease: "easeInOut", delay: 1.5 }}
+                    className="absolute -bottom-32 -right-24 h-[26rem] w-[26rem] rounded-full bg-indigo-400/15 blur-3xl"
+                />
+            </div>
 
-                        <h1 className="text-[25px] font-bold text-slate-900 tracking-tight">
+            <motion.div
+                initial={{ opacity: 0, y: 20, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                className="relative z-10 w-full max-w-[440px]"
+            >
+                {/* Main Card */}
+                <div className="bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200/70 p-8 sm:p-10 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.12)]">
+                    {/* Brand Header */}
+                    <motion.div
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.4, delay: 0.08 }}
+                        className="text-center mb-7"
+                    >
+                        <h1 className="text-[24px] font-bold text-slate-900 tracking-tight">
                             Enterprise AI Assistant
                         </h1>
-                        <p className="text-[14px] text-slate-500 mt-1.5">
-                            Hệ thống Quản lý tài liệu & Trợ lý AI Doanh nghiệp
-                        </p>
-                    </div>
+                    </motion.div>
 
                     {/* Standard Login Form */}
-                    <form onSubmit={handleLogin} className="space-y-4">
+                    <motion.form
+                        initial={{ opacity: 0, y: 12 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.4, delay: 0.14 }}
+                        onSubmit={handleLogin}
+                        className="space-y-4"
+                    >
                         {/* Email field */}
                         <div>
-                            <label className="block text-[13px] font-medium text-slate-800 mb-1.5">
-                                Email hoặc Tên đăng nhập
+                            <label className="block text-[13px] font-normal text-slate-600 mb-1.5">
+                                Email
                             </label>
                             <div className="relative flex items-center">
                                 <div className="absolute left-3.5 text-slate-400 pointer-events-none">
@@ -203,7 +196,8 @@ export default function LoginPage() {
                                     value={email}
                                     onChange={(e) => setEmail(e.target.value)}
                                     placeholder="cong.le@gmail.com"
-                                    className="w-full pl-11 pr-4 h-12 rounded-xl border border-slate-200 bg-white text-[14px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/60 transition-all font-normal"
+                                    style={{ fontWeight: 400 }}
+                                    className="w-full pl-11 pr-4 h-12 rounded-xl border border-slate-200 bg-white text-[14px] font-normal text-slate-700 placeholder:font-normal placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/60 transition-all"
                                     required
                                 />
                             </div>
@@ -211,7 +205,7 @@ export default function LoginPage() {
 
                         {/* Password field */}
                         <div>
-                            <label className="block text-[13px] font-medium text-slate-800 mb-1.5">
+                            <label className="block text-[13px] font-normal text-slate-600 mb-1.5">
                                 Mật khẩu
                             </label>
                             <div className="relative flex items-center">
@@ -223,7 +217,8 @@ export default function LoginPage() {
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder="••••••••"
-                                    className="w-full pl-11 pr-11 h-12 rounded-xl border border-slate-200 bg-white text-[14px] text-slate-900 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/60 transition-all font-normal"
+                                    style={{ fontWeight: 400 }}
+                                    className="w-full pl-11 pr-11 h-12 rounded-xl border border-slate-200 bg-white text-[14px] font-normal text-slate-700 placeholder:font-normal placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100/60 transition-all"
                                     required
                                 />
                                 <button
@@ -259,18 +254,20 @@ export default function LoginPage() {
                         </div>
 
                         {/* Submit Button */}
-                        <button
+                        <motion.button
+                            whileHover={{ y: -1 }}
+                            whileTap={{ scale: 0.985 }}
                             type="submit"
                             disabled={loading}
-                            className="w-full h-12 rounded-xl bg-[#1a73e8] hover:bg-[#1557b0] text-white font-medium text-[15px] transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-50 mt-3"
+                            className="w-full h-12 rounded-xl bg-[#1a73e8] hover:bg-[#1557b0] text-white font-medium text-[15px] transition-colors flex items-center justify-center gap-2 shadow-sm hover:shadow cursor-pointer disabled:opacity-50 mt-3"
                         >
                             {loading ? (
                                 <Loader2 className="w-5 h-5 animate-spin" />
                             ) : (
                                 <span>Đăng nhập</span>
                             )}
-                        </button>
-                    </form>
+                        </motion.button>
+                    </motion.form>
 
                     {/* Divider */}
                     <div className="relative my-6 text-center">
@@ -283,11 +280,13 @@ export default function LoginPage() {
                     </div>
 
                     {/* Google SSO Button */}
-                    <button
+                    <motion.button
+                        whileHover={{ y: -1 }}
+                        whileTap={{ scale: 0.985 }}
                         type="button"
                         onClick={handleGoogleSignInClick}
                         disabled={isGoogleLoading}
-                        className="w-full flex items-center justify-center gap-3 h-12 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-all text-[14px] font-medium text-slate-700 cursor-pointer shadow-2xs group disabled:opacity-60"
+                        className="w-full flex items-center justify-center gap-3 h-12 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 transition-all text-[14px] font-medium text-slate-700 cursor-pointer shadow-2xs group disabled:opacity-60"
                     >
                         {isGoogleLoading ? (
                             <>
@@ -318,15 +317,9 @@ export default function LoginPage() {
                                 <span>Đăng nhập với Google</span>
                             </>
                         )}
-                    </button>
-
-                    {/* Security Footer Notice */}
-                    <div className="mt-8 text-center text-xs text-slate-500 flex items-center justify-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                        <span>Hệ thống bảo mật và phân quyền tài liệu doanh nghiệp (RBAC)</span>
-                    </div>
+                    </motion.button>
                 </div>
-            </div>
+            </motion.div>
         </div>
     );
 }

@@ -72,6 +72,7 @@ public class ChatController {
         return ResponseEntity.noContent().build();
     }
 
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/stats")
     public ResponseEntity<ChatStatsResponse> getChatStats() {
         return ResponseEntity.ok(this.chatService.getChatStats());

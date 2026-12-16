@@ -7,7 +7,11 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
+
 public interface FolderRepository extends JpaRepository<Folder, Long> {
+
+    List<Folder> findByParentId(Long parentId);
 
     @Query("SELECT COUNT(f) > 0 FROM Folder f WHERE (:company IS NULL OR f.company = :company) AND f.parent = :parent AND LOWER(TRIM(f.name)) = LOWER(TRIM(:name))")
     boolean existsByCompanyAndParentAndNameIgnoreCase(@Param("company") Company company, @Param("parent") Folder parent, @Param("name") String name);

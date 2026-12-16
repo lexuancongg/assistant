@@ -14,9 +14,14 @@ public record FilePermissionResponse(
         PermissionLevel level,
         boolean inherited,
         String inheritedFromName,
-        Instant createdAt
+        Instant createdAt,
+        String subjectAvatarUrl
 ) {
+    public FilePermissionResponse(Long id, Long fileId, PermissionSubjectType subjectType, Long subjectId, String subjectName, String subjectDetail, PermissionLevel level, boolean inherited, String inheritedFromName, Instant createdAt) {
+        this(id, fileId, subjectType, subjectId, subjectName, subjectDetail, level, inherited, inheritedFromName, createdAt, null);
+    }
+
     public FilePermissionResponse(Long id, Long fileId, PermissionSubjectType subjectType, Long subjectId, String subjectName, String subjectDetail, PermissionLevel level, Instant createdAt) {
-        this(id, fileId, subjectType, subjectId, subjectName, subjectDetail, level, false, null, createdAt);
+        this(id, fileId, subjectType, subjectId, subjectName, subjectDetail, level, false, null, createdAt, null);
     }
 }

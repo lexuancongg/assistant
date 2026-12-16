@@ -1,5 +1,6 @@
 package com.xuancong.student_management.entity;
 
+import com.xuancong.student_management.entity.enums.PermissionLevel;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -48,8 +49,19 @@ public class Folder {
     @JoinColumn(name = "created_by")
     private User createdBy;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "owner_id")
+    private User owner;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
+
+    @Column(name = "access_scope", length = 30)
+    private String accessScope = "RESTRICTED";
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "general_role", length = 20)
+    private PermissionLevel generalRole = PermissionLevel.VIEWER;
 
     @OneToMany(mappedBy = "folder", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<FolderPermission> permissions = new ArrayList<>();

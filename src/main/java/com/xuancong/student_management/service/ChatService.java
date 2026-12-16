@@ -10,6 +10,7 @@ import com.xuancong.student_management.entity.User;
 import com.xuancong.student_management.entity.enums.ActivityType;
 import com.xuancong.student_management.entity.enums.ChatRole;
 import com.xuancong.student_management.entity.enums.PermissionLevel;
+import com.xuancong.student_management.entity.enums.UserRole;
 import com.xuancong.student_management.entity.AgentExecutionTrace;
 import com.xuancong.student_management.entity.enums.AgentTraceStepType;
 import com.xuancong.student_management.repository.AgentExecutionTraceRepository;
@@ -53,20 +54,28 @@ public class ChatService {
     private final FolderRepository folderRepository;
     private final AiService aiService;
     private final FileManagementService fileManagementService;
+    private final FolderService folderService;
     private final ActivityLogManagementService activityLogManagementService;
     private final AgentExecutionTraceRepository agentExecutionTraceRepository;
     private final com.xuancong.student_management.repository.DocumentChunkRepository documentChunkRepository;
 
-    @Transactional
+    @Transactional(readOnly = true)
     public ChatSessionResponse getChatSession(Long sessionId) {
         User currentUser = getAuthenticatedUser();
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
         return chatSessionRepository.findById(sessionId)
                 .map(session -> {
-                    if (currentUser != null && session.getUser() != null && !session.getUser().getId().equals(currentUser.getId())) {
+                    boolean isAdmin = currentUser.getRole() == UserRole.ADMIN;
+                    if (!isAdmin && (session.getUser() == null || !session.getUser().getId().equals(currentUser.getId()))) {
                         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem phiên trò chuyện này");
                     }
                     List<ChatMessage> messages = chatMessageRepository.findBySession_IdOrderByCreatedAtAsc(session.getId());
-                    List<FileItem> activeFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
+                    List<FileItem> permittedFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc()
+                            .stream()
+                            .filter(f -> fileManagementService.hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
+                            .toList();
                     return ChatSessionResponse.builder()
                             .session(session.getId().toString())
                             .messages(
@@ -75,7 +84,7 @@ public class ChatService {
                                                     .id(msg.getId())
                                                     .messageId(msg.getId())
                                                     .role(msg.getRole() != null ? msg.getRole().name() : "USER")
-                                                    .content(resolveDocumentLinks(msg.getContent(), activeFiles))
+                                                    .content(resolveDocumentLinks(msg.getContent(), permittedFiles))
                                                     .build())
                                             .toList()
                             )
@@ -87,11 +96,13 @@ public class ChatService {
                         .build());
     }
 
+    @Transactional(readOnly = true)
     public List<ChatSessionSummaryResponse> listUserSessions(Boolean favoriteOnly) {
         User currentUser = getAuthenticatedUser();
-        List<ChatSession> sessions = currentUser != null
-                ? chatSessionRepository.findByUser_IdOrderByCreatedAtDesc(currentUser.getId())
-                : chatSessionRepository.findAllByOrderByCreatedAtDesc();
+        if (currentUser == null) {
+            return List.of();
+        }
+        List<ChatSession> sessions = chatSessionRepository.findByUser_IdOrderByCreatedAtDesc(currentUser.getId());
 
         return sessions.stream()
                 .map(session -> {
@@ -137,7 +148,11 @@ public class ChatService {
             return;
         }
         User currentUser = getAuthenticatedUser();
-        if (currentUser != null && session.getUser() != null && !session.getUser().getId().equals(currentUser.getId())) {
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
+        boolean isAdmin = currentUser.getRole() == UserRole.ADMIN;
+        if (!isAdmin && (session.getUser() == null || !session.getUser().getId().equals(currentUser.getId()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa phiên trò chuyện này");
         }
 
@@ -258,8 +273,18 @@ public class ChatService {
 
                 if ((sourceName == null || sourceName.isBlank()) && requestedFolderIds.size() == 1 && requestedFileIds.isEmpty()) {
                     try {
-                        Folder fld = folderRepository.findById(Long.parseLong(requestedFolderIds.get(0))).orElse(null);
-                        if (fld != null) sourceName = fld.getName();
+                        Long reqFldId = Long.parseLong(requestedFolderIds.get(0));
+                        Set<Long> visibleFldIds = finalUser.getRole() == UserRole.ADMIN
+                                ? null
+                                : folderService.getVisibleFolderIds(finalUser, allFolders);
+                        if (visibleFldIds == null || visibleFldIds.contains(reqFldId)) {
+                            String foundName = allFolders.stream()
+                                    .filter(fl -> fl.getId().equals(reqFldId))
+                                    .map(Folder::getName)
+                                    .findFirst()
+                                    .orElse(null);
+                            if (foundName != null) sourceName = foundName;
+                        }
                     } catch (Exception ignored) {}
                 }
 
@@ -399,21 +424,34 @@ public class ChatService {
         List<String> availableFiles = new ArrayList<>();
         List<String> forbiddenFiles = new ArrayList<>();
         Map<String, String> documentNames = new java.util.LinkedHashMap<>();
-        List<FileItem> allActiveFiles = List.of();
+        List<FileItem> permittedFiles = List.of();
 
         try {
-            allActiveFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
+            List<FileItem> allActiveFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
             final User finalUser = currentUser;
 
             // Permission-Aware RAG: Chỉ nạp các tài liệu mà người dùng có quyền VIEWER
             List<FileItem> activeFiles = allActiveFiles.stream()
                     .filter(f -> fileManagementService.hasFileAccess(f, finalUser, PermissionLevel.VIEWER))
                     .toList();
+            permittedFiles = activeFiles;
 
-            forbiddenFiles = allActiveFiles.stream()
-                    .filter(f -> !activeFiles.contains(f))
+            Set<Long> activeFileIdSet = activeFiles.stream()
+                    .map(FileItem::getId)
+                    .filter(Objects::nonNull)
+                    .collect(java.util.stream.Collectors.toSet());
+
+            Set<String> permittedNameSet = activeFiles.stream()
                     .map(FileItem::getName)
                     .filter(Objects::nonNull)
+                    .map(String::trim)
+                    .collect(java.util.stream.Collectors.toSet());
+
+            forbiddenFiles = allActiveFiles.stream()
+                    .filter(f -> !activeFileIdSet.contains(f.getId()))
+                    .map(FileItem::getName)
+                    .filter(Objects::nonNull)
+                    .filter(name -> !permittedNameSet.contains(name.trim()))
                     .distinct()
                     .toList();
 
@@ -450,8 +488,8 @@ public class ChatService {
                     Long targetLong = Long.parseLong(singleFileId);
                     FileItem targetFile = fileItemRepository.findById(targetLong).orElse(null);
 
-                    // BẮT BUỘC KIỂM TRA QUYỀN TRÊN TÀI LIỆU NÀY
-                    if (targetFile == null || !fileManagementService.hasFileAccess(targetFile, finalUser, PermissionLevel.VIEWER)) {
+                    // BẮT BUỘC KIỂM TRA QUYỀN & TRẠNG THÁI THÙNG RÁC TRÊN TÀI LIỆU NÀY
+                    if (targetFile == null || targetFile.getDeletedAt() != null || !fileManagementService.hasFileAccess(targetFile, finalUser, PermissionLevel.VIEWER)) {
                         activityLogManagementService.logActivity(
                                 targetFile != null ? targetFile.getCompany() : (finalUser != null ? finalUser.getCompany() : null),
                                 finalUser,
@@ -482,31 +520,38 @@ public class ChatService {
                     try {
                         Long fidLong = Long.parseLong(fid);
                         FileItem f = fileItemRepository.findById(fidLong).orElse(null);
-                        if (f != null && !fileManagementService.hasFileAccess(f, finalUser, PermissionLevel.VIEWER)) {
+                        if (f == null || f.getDeletedAt() != null) {
+                            continue;
+                        }
+                        if (!fileManagementService.hasFileAccess(f, finalUser, PermissionLevel.VIEWER)) {
                             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền tra cứu nội dung từ tài liệu \"" + f.getName() + "\" qua AI");
                         }
-                        if (f != null) {
-                            selectedFileIdSet.add(fidLong);
-                        }
+                        selectedFileIdSet.add(fidLong);
                     } catch (NumberFormatException ignored) {}
                 }
 
                 List<Folder> allFolders = folderRepository.findAll();
+                Set<Long> visibleFolderIds = finalUser.getRole() == UserRole.ADMIN
+                        ? null
+                        : folderService.getVisibleFolderIds(finalUser, allFolders);
                 Set<Long> targetFolderIds = new HashSet<>();
                 List<String> selectedFolderNames = new ArrayList<>();
                 for (String fldIdStr : requestedFolderIds) {
                     try {
                         Long folderLong = Long.parseLong(fldIdStr);
-                        allFolders.stream()
-                                .filter(fl -> fl.getId().equals(folderLong))
-                                .findFirst()
-                                .ifPresent(fl -> selectedFolderNames.add(fl.getName()));
-                        targetFolderIds.addAll(getFolderAndSubFolderIds(folderLong, allFolders));
-                        if (requestedFolderIds.size() == 1 && requestedFileIds.isEmpty()) {
-                            subFolderNames = allFolders.stream()
-                                    .filter(f -> f.getParent() != null && f.getParent().getId().equals(folderLong))
-                                    .map(Folder::getName)
-                                    .toList();
+                        if (visibleFolderIds == null || visibleFolderIds.contains(folderLong)) {
+                            allFolders.stream()
+                                    .filter(fl -> fl.getId().equals(folderLong))
+                                    .findFirst()
+                                    .ifPresent(fl -> selectedFolderNames.add(fl.getName()));
+                            targetFolderIds.addAll(getFolderAndSubFolderIds(folderLong, allFolders));
+                            if (requestedFolderIds.size() == 1 && requestedFileIds.isEmpty()) {
+                                subFolderNames = allFolders.stream()
+                                        .filter(f -> f.getParent() != null && f.getParent().getId().equals(folderLong))
+                                        .filter(f -> visibleFolderIds == null || visibleFolderIds.contains(f.getId()))
+                                        .map(Folder::getName)
+                                        .toList();
+                            }
                         }
                     } catch (NumberFormatException nfe) {
                         log.warn("Invalid folderId format: {}", fldIdStr);
@@ -607,13 +652,14 @@ public class ChatService {
             );
         } catch (Exception e) {
             log.error("AI service ask failed: {}", e.getMessage(), e);
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Không thể kết nối với dịch vụ AI, vui lòng thử lại sau.");
         }
         int latencyMs = (int) Math.max(1, System.currentTimeMillis() - startTime);
 
-        String answerText = ragResponse != null && ragResponse.answer() != null
+        String answerText = (ragResponse != null && ragResponse.answer() != null)
                 ? ragResponse.answer()
-                : "Hệ thống AI đã nhận được câu hỏi của bạn: \"" + question + "\". Dữ liệu đang được phân tích.";
-        answerText = resolveDocumentLinks(answerText, allActiveFiles);
+                : "Xin lỗi, tôi chưa nhận được phản hồi hợp lệ từ hệ thống AI.";
+        answerText = resolveDocumentLinks(answerText, permittedFiles);
 
         ChatMessage assistantMessage = new ChatMessage();
         assistantMessage.setSession(chatSession);
@@ -668,8 +714,10 @@ public class ChatService {
                 }
 
                 float scoreVal = sc.score() != null ? sc.score().floatValue() : 0.85f;
-                if (scoreVal > 1.0f && scoreVal <= 100.0f) {
-                    scoreVal = scoreVal / 100.0f;
+                if (scoreVal > 1.0f) {
+                    scoreVal = scoreVal > 10.0f ? Math.min(1.0f, scoreVal / 100.0f) : 1.0f;
+                } else if (scoreVal < 0.0f) {
+                    scoreVal = 0.0f;
                 }
 
                 if (file != null) {
@@ -774,8 +822,8 @@ public class ChatService {
         try {
             String result = text;
 
-            // 1. Tự động nhận diện chính xác theo tên file thực tế trong hệ thống và gán link có fileId để click xem trước
-            List<FileItem> activeFiles = (preloadedFiles != null && !preloadedFiles.isEmpty())
+            // 1. Tự động nhận diện chính xác theo danh sách file được phép xem (không fallback sang toàn bộ file nếu danh sách rỗng)
+            List<FileItem> activeFiles = (preloadedFiles != null)
                     ? preloadedFiles
                     : fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
             if (activeFiles != null && !activeFiles.isEmpty()) {

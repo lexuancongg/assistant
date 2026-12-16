@@ -1,3 +1,4 @@
+import logging
 from app.schemas.extract.extract_request import ExtractRequest
 from app.schemas.extract.extract_response import ExtractResponse, ChunkInfo
 
@@ -6,6 +7,8 @@ from app.services.openai_service import OpenAIService
 from app.services.chunk_service import ChunkService
 from app.services.embedding_service import EmbeddingService
 from app.services.qdrant_service import QdrantService
+
+logger = logging.getLogger(__name__)
 
 
 class ExtractService:
@@ -49,7 +52,7 @@ class ExtractService:
             try:
                 self.qdrant_service.delete_by_document(request.documentId)
             except Exception as e:
-                pass
+                logger.warning("Failed to delete old Qdrant vectors for documentId=%s: %s", request.documentId, e)
 
         point_ids = self.qdrant_service.upsert(
             chunks=chunks,

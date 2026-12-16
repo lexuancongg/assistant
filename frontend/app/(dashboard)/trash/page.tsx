@@ -5,8 +5,6 @@ import { useRouter } from 'next/navigation';
 import {
     RotateCcw,
     Trash2,
-    Loader2,
-    RefreshCw,
     X,
     Check,
     List,
@@ -23,13 +21,10 @@ import {
     Headphones,
     FileCode,
     FileBox,
-    Users,
     ChevronDown,
     SlidersHorizontal,
     ArrowDown,
     ArrowUp,
-    Calendar,
-    Filter,
     UserPlus,
     Download,
     Pencil,
@@ -40,9 +35,11 @@ import {
 } from 'lucide-react';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { TrashItemDto } from '@/services/files/fileManagementService';
+import apiClient, { API_ROOT, normalizeUrl } from '@/utils/api/apiClientFixed';
 import toast from 'react-hot-toast';
 
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
+import FileActivityDrawerTab from '@/components/files/FileActivityDrawerTab';
 import UserAvatar from '@/components/common/UserAvatar';
 
 // File Type Configuration (Matches Google Drive & Home page)
@@ -149,31 +146,10 @@ function getFileTypeConfig(extOrType: string) {
     };
 }
 
-// Avatar color helper
-function getAvatarColor(name?: string) {
-    const colors = [
-        'bg-blue-600 text-white',
-        'bg-indigo-600 text-white',
-        'bg-purple-600 text-white',
-        'bg-rose-600 text-white',
-        'bg-amber-600 text-white',
-        'bg-emerald-600 text-white',
-        'bg-teal-600 text-white',
-        'bg-slate-700 text-white',
-    ];
-    if (!name) return colors[0];
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-        hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    return colors[Math.abs(hash) % colors.length];
-}
-
-// Google Drive Trash Date Formatter (matches screenshot e.g. "00:23", "3 thg 10", "5 thg 5, 2026")
-function formatTrashDate(dateStr?: string): string {
-    if (!dateStr) return '00:23';
-
-    const ddmmyyyyMatch = dateStr.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
+function parseTrashDateObj(dateStr?: string | number | null): Date | null {
+    if (!dateStr) return null;
+    const str = String(dateStr).trim();
+    const ddmmyyyyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
     let date: Date;
     if (ddmmyyyyMatch) {
         const d = parseInt(ddmmyyyyMatch[1], 10);
@@ -183,10 +159,16 @@ function formatTrashDate(dateStr?: string): string {
         const min = ddmmyyyyMatch[5] ? parseInt(ddmmyyyyMatch[5], 10) : 0;
         date = new Date(y, m, d, h, min);
     } else {
-        date = new Date(dateStr);
+        date = new Date(str);
     }
+    return isNaN(date.getTime()) ? null : date;
+}
 
-    if (isNaN(date.getTime())) return dateStr;
+// Google Drive Trash Date Formatter
+function formatTrashDate(dateStr?: string): string {
+    if (!dateStr) return '—';
+    const date = parseTrashDateObj(dateStr);
+    if (!date) return dateStr;
 
     const now = new Date();
     const isToday = date.toDateString() === now.toDateString();
@@ -208,14 +190,10 @@ function formatTrashDate(dateStr?: string): string {
 
 // Full detail date format: "3 thg 10, 2026"
 function formatTrashDetailDate(dateStr?: string | number | null): string {
-    if (!dateStr) return '3 thg 10, 2026';
+    if (!dateStr) return '—';
     const str = String(dateStr).trim();
-    const ddmmyyyyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-    if (ddmmyyyyMatch) {
-        return `${parseInt(ddmmyyyyMatch[1], 10)} thg ${parseInt(ddmmyyyyMatch[2], 10)}, ${ddmmyyyyMatch[3]}`;
-    }
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return str;
+    const d = parseTrashDateObj(str);
+    if (!d) return str;
     return `${d.getDate()} thg ${d.getMonth() + 1}, ${d.getFullYear()}`;
 }
 
@@ -225,7 +203,8 @@ export default function TrashPage() {
 
     const [trashItems, setTrashItems] = useState<TrashItemDto[]>([]);
     const [loading, setLoading] = useState(true);
-    const [actionId, setActionId] = useState<string | number | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [isBulkProcessing, setIsBulkProcessing] = useState(false);
     const [selectedIds, setSelectedIds] = useState<Set<string | number>>(new Set());
         
     // Layout & Google Drive state
@@ -245,7 +224,7 @@ export default function TrashPage() {
     const [showEmptyTrashModal, setShowEmptyTrashModal] = useState(false);
 
     // Current user context
-    const [currentUser, setCurrentUser] = useState<{ name?: string; email?: string } | null>(null);
+    const [currentUser, setCurrentUser] = useState<{ name?: string; email?: string; role?: string } | null>(null);
 
     // Active 3-dots action menu item
     const [activeMenuId, setActiveMenuId] = useState<string | number | null>(null);
@@ -255,23 +234,37 @@ export default function TrashPage() {
 
     useEffect(() => {
         if (typeof window !== 'undefined') {
-            const stored = window.localStorage.getItem('user');
+            const stored = window.localStorage.getItem('user') || window.sessionStorage.getItem('user');
             if (stored) {
                 try {
                     const parsed = JSON.parse(stored);
                     setCurrentUser(parsed);
-                } catch (e) {}
+                } catch {}
             }
+            apiClient
+                .get(`${API_ROOT}/api/v1/auth/me`)
+                .then((res) => (res.ok ? res.json() : null))
+                .then((data) => {
+                    if (data?.authenticated && data?.user) {
+                        setCurrentUser({
+                            name: data.user.name,
+                            email: data.user.email,
+                            role: data.user.role ? data.user.role.replace('ROLE_', '') : 'USER',
+                        });
+                    }
+                })
+                .catch(() => {});
         }
     }, []);
 
     // Close menus when clicking outside
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
-            if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+            const target = e.target as HTMLElement;
+            if (dropdownRef.current && !dropdownRef.current.contains(target)) {
                 setOpenDropdown(null);
             }
-            if (!(e.target as HTMLElement).closest('.trash-item-menu-btn')) {
+            if (!target.closest('.trash-item-menu-btn') && !target.closest('.trash-action-menu')) {
                 setActiveMenuId(null);
             }
         };
@@ -281,6 +274,7 @@ export default function TrashPage() {
 
     const loadTrash = async (silent = false) => {
         if (!silent) setLoading(true);
+        setLoadError(null);
         try {
             const data = await fileManagementService.getTrash();
             setTrashItems(data || []);
@@ -288,9 +282,11 @@ export default function TrashPage() {
             if (data && data.length > 0 && !detailFileId) {
                 setDetailFileId(data[0].id);
             }
-        } catch (err) {
+        } catch (err: any) {
             console.warn('Cannot fetch trash:', err);
-            toast.error('Không thể tải danh sách thùng rác');
+            const msg = err?.message || 'Không thể tải danh sách thùng rác';
+            setLoadError(msg);
+            toast.error(msg);
         } finally {
             setLoading(false);
         }
@@ -300,8 +296,24 @@ export default function TrashPage() {
         loadTrash();
     }, []);
 
+    const isItemOwnedByMe = (item: TrashItemDto) => {
+        if (!currentUser) return false;
+        const ownerStr = (item.owner || '').trim().toLowerCase();
+        if (ownerStr === 'tôi') return true;
+        if (currentUser.name && (ownerStr === currentUser.name.trim().toLowerCase() || item.deletedBy?.trim().toLowerCase() === currentUser.name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    };
+
     // Filter and Sort Logic
     const filteredTrashItems = useMemo(() => {
+        const now = new Date();
+        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const sevenDaysAgo = now.getTime() - 7 * 86400000;
+        const thirtyDaysAgo = now.getTime() - 30 * 86400000;
+        const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+
         return trashItems
             .filter((item) => {
                 // Filter by type
@@ -314,14 +326,33 @@ export default function TrashPage() {
                     if (filterType === 'images' && config.category !== 'Photos & images') return false;
                     if (filterType === 'videos' && config.category !== 'Videos') return false;
                 }
+
+                // Filter by date
+                if (filterDate !== 'all') {
+                    const d = parseTrashDateObj(item.deletedAt);
+                    if (!d) return false;
+                    const ts = d.getTime();
+                    if (filterDate === 'today' && ts < startOfToday) return false;
+                    if (filterDate === '7days' && ts < sevenDaysAgo) return false;
+                    if (filterDate === '30days' && ts < thirtyDaysAgo) return false;
+                    if (filterDate === 'thisyear' && ts < startOfYear) return false;
+                }
+
+                // Filter by source (của tôi vs được chia sẻ)
+                if (filterSource !== 'all') {
+                    const owned = isItemOwnedByMe(item);
+                    if (filterSource === 'mydrive' && !owned) return false;
+                    if (filterSource === 'shared' && owned) return false;
+                }
+
                 return true;
             })
             .sort((a, b) => {
-                const dateA = new Date(a.deletedAt).getTime() || 0;
-                const dateB = new Date(b.deletedAt).getTime() || 0;
+                const dateA = parseTrashDateObj(a.deletedAt)?.getTime() || 0;
+                const dateB = parseTrashDateObj(b.deletedAt)?.getTime() || 0;
                 return sortOrder === 'desc' ? dateB - dateA : dateA - dateB;
             });
-    }, [trashItems, filterType, filterDate, filterSource, sortOrder]);
+    }, [trashItems, filterType, filterDate, filterSource, sortOrder, currentUser]);
 
     // Grouping by Date (Hôm nay / Trước đó) matching Google Drive
     const groupedItems = useMemo(() => {
@@ -330,23 +361,13 @@ export default function TrashPage() {
         const now = new Date();
 
         filteredTrashItems.forEach((item) => {
-            const itemDate = new Date(item.deletedAt);
-            if (!isNaN(itemDate.getTime()) && itemDate.toDateString() === now.toDateString()) {
+            const itemDate = parseTrashDateObj(item.deletedAt);
+            if (itemDate && itemDate.toDateString() === now.toDateString()) {
                 todayItems.push(item);
             } else {
-                // If invalid or from earlier, put into earlier (or if todayItems is empty, fallback to today)
                 earlierItems.push(item);
             }
         });
-
-        // If all items are categorized as earlier because backend has default/mock dates,
-        // present them under "Hôm nay" as in user screenshot
-        if (todayItems.length === 0 && earlierItems.length > 0) {
-            return {
-                today: earlierItems,
-                earlier: []
-            };
-        }
 
         return {
             today: todayItems,
@@ -354,38 +375,52 @@ export default function TrashPage() {
         };
     }, [filteredTrashItems]);
 
-    // Selection handlers
-    const handleToggleSelect = (id: string | number, e?: React.MouseEvent) => {
-        e?.stopPropagation();
-        setSelectedIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(id)) {
-                next.delete(id);
-            } else {
-                next.add(id);
-            }
-            return next;
-        });
-        setDetailFileId(id);
-    };
-
-    const handleSelectRow = (id: string | number) => {
-        setSelectedIds(new Set([id]));
-        setDetailFileId(id);
-    };
-
-    const handleToggleSelectAll = () => {
-        if (selectedIds.size === filteredTrashItems.length) {
-            setSelectedIds(new Set());
+    // Selection handler (supports Ctrl/Meta multi-select)
+    const handleSelectRow = (id: string | number, e?: React.MouseEvent) => {
+        if (e && (e.ctrlKey || e.metaKey)) {
+            setSelectedIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(id)) {
+                    next.delete(id);
+                } else {
+                    next.add(id);
+                }
+                return next;
+            });
         } else {
-            setSelectedIds(new Set(filteredTrashItems.map((item) => item.id)));
+            setSelectedIds(new Set([id]));
+        }
+        setDetailFileId(id);
+    };
+
+    const handleDownloadTrashItem = async (item: TrashItemDto) => {
+        const toastId = `dl-trash-${item.id}`;
+        toast.loading(`Đang tải xuống "${item.name}"...`, { id: toastId });
+        try {
+            const response = await apiClient.get(`${API_ROOT}/api/v1/files/${item.id}/stream`);
+            if (!response.ok) {
+                throw new Error('Không thể tải xuống tệp từ thùng rác');
+            }
+            const blob = await response.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = item.name;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(blobUrl);
+            toast.success(`Đã tải xuống "${item.name}"`, { id: toastId });
+        } catch (err: any) {
+            toast.error(err?.message || 'Không thể tải xuống tệp', { id: toastId });
         }
     };
 
     // Restore File
     const handleRestore = async (id: string | number, e?: React.MouseEvent) => {
         e?.stopPropagation();
-        setActionId(id);
+        if (isBulkProcessing) return;
+        setIsBulkProcessing(true);
         try {
             await fileManagementService.restore(id);
             toast.success('Đã khôi phục file thành công!');
@@ -397,15 +432,16 @@ export default function TrashPage() {
         } catch (err: any) {
             toast.error('Khôi phục thất bại: ' + (err?.message || err));
         } finally {
-            setActionId(null);
+            setIsBulkProcessing(false);
         }
     };
 
     // Permanent Delete Single File
     const handleDeletePermanent = async (id: string | number, e?: React.MouseEvent) => {
         e?.stopPropagation();
+        if (isBulkProcessing) return;
         if (!confirm('Bạn có chắc chắn muốn xóa vĩnh viễn file này? Thao tác không thể hoàn tác!')) return;
-        setActionId(id);
+        setIsBulkProcessing(true);
         try {
             await fileManagementService.deletePermanently(id);
             toast.success('Đã xóa vĩnh viễn file!');
@@ -417,14 +453,15 @@ export default function TrashPage() {
         } catch (err: any) {
             toast.error('Xóa vĩnh viễn thất bại: ' + (err?.message || err));
         } finally {
-            setActionId(null);
+            setIsBulkProcessing(false);
         }
     };
 
     // Bulk Restore
     const handleBulkRestore = async () => {
-        if (selectedIds.size === 0) return;
+        if (selectedIds.size === 0 || isBulkProcessing) return;
         const ids = Array.from(selectedIds);
+        setIsBulkProcessing(true);
         try {
             await fileManagementService.restoreBatch(ids);
             toast.success(`Đã khôi phục thành công ${ids.length} file!`);
@@ -432,16 +469,19 @@ export default function TrashPage() {
             setSelectedIds(new Set());
         } catch (err: any) {
             toast.error('Khôi phục hàng loạt thất bại: ' + (err?.message || err));
+        } finally {
+            setIsBulkProcessing(false);
         }
     };
 
     // Bulk Delete Permanent
     const handleBulkDeletePermanent = async () => {
-        if (selectedIds.size === 0) return;
+        if (selectedIds.size === 0 || isBulkProcessing) return;
         const ids = Array.from(selectedIds);
         if (!confirm(`CẢNH BÁO: Bạn có chắc chắn muốn xóa vĩnh viễn ${ids.length} mục đã chọn?\nThao tác này hoàn toàn không thể hoàn tác!`)) {
             return;
         }
+        setIsBulkProcessing(true);
         try {
             await fileManagementService.deletePermanentlyBatch(ids);
             toast.success(`Đã xóa vĩnh viễn ${ids.length} file!`);
@@ -449,16 +489,19 @@ export default function TrashPage() {
             setSelectedIds(new Set());
         } catch (err: any) {
             toast.error('Xóa hàng loạt thất bại: ' + (err?.message || err));
+        } finally {
+            setIsBulkProcessing(false);
         }
     };
 
     // Empty All Trash
     const handleEmptyTrash = async () => {
-        if (trashItems.length === 0) return;
-        setShowEmptyTrashModal(false);
+        if (trashItems.length === 0 || isBulkProcessing) return;
+        setIsBulkProcessing(true);
         const allIds = trashItems.map((i) => i.id);
         try {
             await fileManagementService.deletePermanentlyBatch(allIds);
+            setShowEmptyTrashModal(false);
             toast.success('Đã dọn sạch thùng rác thành công!');
             await loadTrash(true);
             setSelectedIds(new Set());
@@ -466,10 +509,10 @@ export default function TrashPage() {
             setDetailFileId(null);
         } catch (err: any) {
             toast.error('Dọn sạch thùng rác thất bại: ' + (err?.message || err));
+        } finally {
+            setIsBulkProcessing(false);
         }
     };
-
-    const isAllSelected = filteredTrashItems.length > 0 && selectedIds.size === filteredTrashItems.length;
 
     // Effective item for Details Drawer
     const effectiveDetailItem = useMemo(() => {
@@ -550,7 +593,7 @@ export default function TrashPage() {
                     <button
                         type="button"
                         onClick={() => setOpenDropdown(openDropdown === 'type' ? null : 'type')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                             filterType !== 'all'
                                 ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                                 : 'border-[#747775]/40 hover:bg-[#F0F4F9]/60 dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300'
@@ -563,17 +606,21 @@ export default function TrashPage() {
                                 ? 'Tài liệu'
                                 : filterType === 'sheets'
                                 ? 'Bảng tính'
+                                : filterType === 'slides'
+                                ? 'Bản trình bày'
                                 : filterType === 'pdfs'
                                 ? 'PDF'
                                 : filterType === 'images'
                                 ? 'Hình ảnh'
+                                : filterType === 'videos'
+                                ? 'Video'
                                 : 'Loại'}
                         </span>
                         <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
                     </button>
 
                     {openDropdown === 'type' && (
-                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-gray-100 dark:border-slate-700 py-1.5 z-30 animate-in fade-in zoom-in-95">
+                        <div className="absolute left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
                                 { key: 'all', label: 'Tất cả' },
                                 { key: 'docs', label: 'Tài liệu (Docs)' },
@@ -590,12 +637,12 @@ export default function TrashPage() {
                                         setFilterType(opt.key);
                                         setOpenDropdown(null);
                                     }}
-                                    className={`w-full text-left px-3.5 py-1.5 text-[12px] flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-700 transition ${
-                                        filterType === opt.key ? 'font-semibold text-blue-600' : 'text-[#1F1F1F] dark:text-slate-200'
+                                    className={`w-full text-left px-3.5 py-1.5 font-normal flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer ${
+                                        filterType === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <span>{opt.label}</span>
-                                    {filterType === opt.key && <Check className="w-3.5 h-3.5" />}
+                                    {filterType === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                 </button>
                             ))}
                         </div>
@@ -607,7 +654,7 @@ export default function TrashPage() {
                     <button
                         type="button"
                         onClick={() => setOpenDropdown(openDropdown === 'date' ? null : 'date')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                             filterDate !== 'all'
                                 ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                                 : 'border-[#747775]/40 hover:bg-[#F0F4F9]/60 dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300'
@@ -622,19 +669,21 @@ export default function TrashPage() {
                                 ? '7 ngày qua'
                                 : filterDate === '30days'
                                 ? '30 ngày qua'
+                                : filterDate === 'thisyear'
+                                ? `Năm nay (${new Date().getFullYear()})`
                                 : 'Lần sửa đổi gần đây nhất'}
                         </span>
                         <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
                     </button>
 
                     {openDropdown === 'date' && (
-                        <div className="absolute left-0 mt-1 w-44 bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-gray-100 dark:border-slate-700 py-1.5 z-30 animate-in fade-in zoom-in-95">
+                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
                                 { key: 'all', label: 'Tất cả thời gian' },
                                 { key: 'today', label: 'Hôm nay' },
                                 { key: '7days', label: '7 ngày qua' },
                                 { key: '30days', label: '30 ngày qua' },
-                                { key: 'thisyear', label: 'Năm nay (2026)' },
+                                { key: 'thisyear', label: `Năm nay (${new Date().getFullYear()})` },
                             ].map((opt) => (
                                 <button
                                     key={opt.key}
@@ -643,12 +692,12 @@ export default function TrashPage() {
                                         setFilterDate(opt.key);
                                         setOpenDropdown(null);
                                     }}
-                                    className={`w-full text-left px-3.5 py-1.5 text-[12px] flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-700 transition ${
-                                        filterDate === opt.key ? 'font-semibold text-blue-600' : 'text-[#1F1F1F] dark:text-slate-200'
+                                    className={`w-full text-left px-3.5 py-1.5 font-normal flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer ${
+                                        filterDate === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <span>{opt.label}</span>
-                                    {filterDate === opt.key && <Check className="w-3.5 h-3.5" />}
+                                    {filterDate === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                 </button>
                             ))}
                         </div>
@@ -660,7 +709,7 @@ export default function TrashPage() {
                     <button
                         type="button"
                         onClick={() => setOpenDropdown(openDropdown === 'source' ? null : 'source')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
                             filterSource !== 'all'
                                 ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                                 : 'border-[#747775]/40 hover:bg-[#F0F4F9]/60 dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300'
@@ -677,7 +726,7 @@ export default function TrashPage() {
                     </button>
 
                     {openDropdown === 'source' && (
-                        <div className="absolute left-0 mt-1 w-44 bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-gray-100 dark:border-slate-700 py-1.5 z-30 animate-in fade-in zoom-in-95">
+                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
                                 { key: 'all', label: 'Tất cả nguồn' },
                                 { key: 'mydrive', label: 'Drive của tôi' },
@@ -690,12 +739,12 @@ export default function TrashPage() {
                                         setFilterSource(opt.key);
                                         setOpenDropdown(null);
                                     }}
-                                    className={`w-full text-left px-3.5 py-1.5 text-[12px] flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-700 transition ${
-                                        filterSource === opt.key ? 'font-semibold text-blue-600' : 'text-[#1F1F1F] dark:text-slate-200'
+                                    className={`w-full text-left px-3.5 py-1.5 font-normal flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer ${
+                                        filterSource === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <span>{opt.label}</span>
-                                    {filterSource === opt.key && <Check className="w-3.5 h-3.5" />}
+                                    {filterSource === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                 </button>
                             ))}
                         </div>
@@ -797,17 +846,24 @@ export default function TrashPage() {
                                 </div>
                             ))}
                         </div>
+                    ) : loadError ? (
+                        <div className="py-24 flex flex-col items-center justify-center text-center select-none">
+                            <Trash2 className="w-7 h-7 text-red-400 stroke-[1.5] mb-2.5" />
+                            <p className="text-[13px] text-[#444746] dark:text-slate-400 mb-3">{loadError}</p>
+                            <button
+                                type="button"
+                                onClick={() => loadTrash()}
+                                className="px-3.5 py-1.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition cursor-pointer"
+                            >
+                                Thử lại
+                            </button>
+                        </div>
                     ) : filteredTrashItems.length === 0 ? (
-                        /* Empty Trash State */
-                        <div className="h-full flex flex-col items-center justify-center text-center py-20">
-                            <div className="w-24 h-24 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#747775] dark:text-slate-400 mb-4">
-                                <Trash2 className="w-10 h-10" />
-                            </div>
-                            <h3 className="text-base font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        /* Google Drive Basic Empty State */
+                        <div className="py-24 flex flex-col items-center justify-center text-center select-none">
+                            <Trash2 className="w-7 h-7 text-[#747775] dark:text-slate-400 stroke-[1.5] mb-2.5" />
+                            <p className="text-[13px] font-normal text-[#444746] dark:text-slate-400">
                                 Thùng rác trống
-                            </h3>
-                            <p className="text-[12.5px] text-[#747775] dark:text-slate-400 max-w-sm mt-1">
-                                Các mục bạn chuyển vào thùng rác sẽ xuất hiện tại đây và tự động bị xoá vĩnh viễn sau 30 ngày.
                             </p>
                         </div>
                     ) : viewMode === 'list' ? (
@@ -887,22 +943,27 @@ export default function TrashPage() {
                         </div>
                     ) : (
                         /* ── GRID VIEW (Card View) ── */
-                        <div className="pt-3">
-                            <h4 className="text-[12px] font-medium text-[#444746] dark:text-slate-400 mb-3 px-1">
-                                Hôm nay
-                            </h4>
-                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-                                {filteredTrashItems.map((item) => {
-                                    const config = getFileTypeConfig(item.fileType);
-                                    const Icon = config.icon;
-                                    const isSelected = selectedIds.has(item.id);
-                                    const isOwnerMe = !item.owner || item.owner === 'tôi' || (currentUser?.name && item.deletedBy === currentUser.name);
+                        <div className="pt-3 space-y-5">
+                            {[
+                                { key: 'today', label: 'Hôm nay', list: groupedItems.today },
+                                { key: 'earlier', label: 'Trước đó', list: groupedItems.earlier },
+                            ].map((grp) => grp.list.length > 0 && (
+                                <div key={grp.key}>
+                                    <h4 className="text-[12px] font-medium text-[#444746] dark:text-slate-400 mb-3 px-1">
+                                        {grp.label}
+                                    </h4>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                                        {grp.list.map((item) => {
+                                            const config = getFileTypeConfig(item.fileType);
+                                            const Icon = config.icon;
+                                            const isSelected = selectedIds.has(item.id);
+                                            const isOwnerMe = isItemOwnedByMe(item);
 
-                                    return (
-                                        <div
-                                            key={item.id}
-                                            onClick={() => handleSelectRow(item.id)}
-                                            onDoubleClick={() => {
+                                            return (
+                                                <div
+                                                    key={item.id}
+                                                    onClick={(e) => handleSelectRow(item.id, e)}
+                                                    onDoubleClick={() => {
                                                 setDetailFileId(item.id);
                                                 setIsDetailDrawerOpen(true);
                                             }}
@@ -950,17 +1011,21 @@ export default function TrashPage() {
                                                 <div className="flex items-center gap-1.5 truncate">
                                                     <UserAvatar
                                                         name={isOwnerMe ? 'tôi' : item.deletedBy}
+                                                        email={item.uploadedByEmail}
+                                                        avatarUrl={item.avatarUrl}
                                                         isCurrentUser={Boolean(isOwnerMe)}
                                                         size="xs"
                                                     />
                                                     <span className="truncate">{isOwnerMe ? 'tôi' : item.deletedBy}</span>
                                                 </div>
-                                                <span className="shrink-0">{item.size || '33 KB'}</span>
+                                                <span className="shrink-0">{item.size || '—'}</span>
                                             </div>
                                         </div>
                                     );
-                                })}
-                            </div>
+                                        })}
+                                    </div>
+                                </div>
+                            ))}
                         </div>
                     )}
                 </div>
@@ -1029,6 +1094,12 @@ export default function TrashPage() {
                         {/* Drawer Body - Scrollable independently */}
                         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4 text-xs scrollbar-thin">
                             {effectiveDetailItem ? (
+                                detailActiveTab === 'activity' ? (
+                                    <FileActivityDrawerTab
+                                        file={effectiveDetailItem as any}
+                                        folder={null}
+                                    />
+                                ) : (
                                 <>
                                     {/* 1. Miniature Thumbnail */}
                                     <div className="w-full h-36 rounded-xl border border-gray-200 dark:border-slate-800 overflow-hidden relative bg-white dark:bg-slate-950 shadow-none">
@@ -1083,7 +1154,7 @@ export default function TrashPage() {
                                             <div>
                                                 <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Kích thước</p>
                                                 <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
-                                                    {effectiveDetailItem.size || '33 KB'}
+                                                    {effectiveDetailItem.size || '—'}
                                                 </p>
                                             </div>
 
@@ -1114,24 +1185,17 @@ export default function TrashPage() {
                                                 </p>
                                             </div>
 
-                                            {/* Mô tả (Material 3 Field) */}
+                                            {/* Mô tả (chỉ đọc trong thùng rác) */}
                                             <div className="pt-0.5 pb-2">
-                                                <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium mb-1.5">Mô tả</p>
-                                                <textarea
-                                                    rows={1}
-                                                    placeholder="Thêm phần mô tả"
-                                                    defaultValue={effectiveDetailItem.description || ''}
-                                                    onInput={(e) => {
-                                                        const el = e.currentTarget;
-                                                        el.style.height = 'auto';
-                                                        el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-                                                    }}
-                                                    className="w-full min-h-[36px] max-h-[120px] px-3 py-2 text-[12px] leading-snug rounded-[4px] border border-[#747775]/50 dark:border-slate-600 bg-transparent text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] dark:placeholder:text-slate-400 hover:border-[#1F1F1F] dark:hover:border-slate-300 focus:border-[#0B57D0] dark:focus:border-blue-500 focus:ring-1 focus:ring-[#0B57D0] dark:focus:ring-blue-500 outline-none transition-colors resize-none overflow-y-auto"
-                                                />
+                                                <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium mb-1">Mô tả</p>
+                                                <p className="text-[12px] leading-snug text-[#444746] dark:text-slate-300">
+                                                    {effectiveDetailItem.description || 'Chưa có mô tả'}
+                                                </p>
                                             </div>
                                         </div>
                                     </div>
                                 </>
+                                )
                             ) : (
                                 <div className="py-12 text-center text-[#747775] dark:text-slate-400 text-xs">
                                     Chọn một tệp để xem thông tin chi tiết.
@@ -1186,13 +1250,13 @@ export default function TrashPage() {
         const config = getFileTypeConfig(item.fileType);
         const Icon = config.icon;
         const isSelected = selectedIds.has(item.id);
-        const isOwnerMe = !item.owner || item.owner === 'tôi' || (currentUser?.name && item.deletedBy === currentUser.name);
-        const ownerDisplay = isOwnerMe ? 'tôi' : item.deletedBy || item.owner || 'tôi';
+        const isOwnerMe = isItemOwnedByMe(item);
+        const ownerDisplay = isOwnerMe ? 'tôi' : item.deletedBy || item.owner || 'Thành viên';
 
         return (
             <tr
                 key={item.id}
-                onClick={() => handleSelectRow(item.id)}
+                onClick={(e) => handleSelectRow(item.id, e)}
                 onDoubleClick={() => {
                     setDetailFileId(item.id);
                     setIsDetailDrawerOpen(true);
@@ -1215,11 +1279,6 @@ export default function TrashPage() {
                         <span className="truncate text-[12.5px]" title={item.name}>
                             {item.name}
                         </span>
-
-                        {/* Shared icon if applicable */}
-                        <span title="Đã chia sẻ" className="inline-flex items-center">
-                            <Users className="w-3.5 h-3.5 text-[#747775] dark:text-slate-400 shrink-0 opacity-70" />
-                        </span>
                     </div>
                 </td>
 
@@ -1228,6 +1287,8 @@ export default function TrashPage() {
                     <div className="flex items-center gap-2 min-w-0">
                         <UserAvatar
                             name={ownerDisplay}
+                            email={item.uploadedByEmail}
+                            avatarUrl={item.avatarUrl}
                             isCurrentUser={Boolean(isOwnerMe)}
                             size="sm"
                         />
@@ -1244,7 +1305,7 @@ export default function TrashPage() {
 
                 {/* 4. Kích cỡ tệp Column */}
                 <td className="py-2 px-3 text-[12px] text-[#444746] dark:text-slate-400">
-                    <span>{item.size || '33 KB'}</span>
+                    <span>{item.size || '—'}</span>
                 </td>
 
                 {/* 5. Vị trí gốc Column */}
@@ -1275,7 +1336,7 @@ export default function TrashPage() {
                                 type="button"
                                 onClick={(e) => {
                                     e.stopPropagation();
-                                    window.open(`http://localhost:8080/api/v1/files/${item.id}/stream`, '_blank');
+                                    handleDownloadTrashItem(item);
                                 }}
                                 className="p-1.5 rounded-full hover:bg-gray-200/80 dark:hover:bg-slate-700 transition cursor-pointer text-[#444746] dark:text-slate-300"
                                 title="Tải xuống"
@@ -1328,14 +1389,20 @@ export default function TrashPage() {
     function renderActionMenu(item: TrashItemDto) {
         return (
             <div
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-10 w-56 bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-700/80 py-1.5 z-50 animate-in fade-in zoom-in-95 text-left select-none"
+                className="trash-action-menu absolute right-0 top-10 w-56 bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-700/80 py-1.5 z-50 animate-in fade-in zoom-in-95 text-left select-none"
             >
                 {/* 1. Mở bằng */}
                 <div className="relative group/submenu">
                     <button
                         type="button"
-                        onClick={() => router.push('/files')}
+                        onClick={() => {
+                            setActiveMenuId(null);
+                            setDetailFileId(item.id);
+                            setDetailActiveTab('details');
+                            setIsDetailDrawerOpen(true);
+                        }}
                         className="w-full text-left px-4 py-2 text-[13px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center justify-between transition cursor-pointer"
                     >
                         <div className="flex items-center gap-3">
@@ -1353,7 +1420,9 @@ export default function TrashPage() {
                             type="button"
                             onClick={() => {
                                 setActiveMenuId(null);
-                                router.push('/files');
+                                setDetailFileId(item.id);
+                                setDetailActiveTab('details');
+                                setIsDetailDrawerOpen(true);
                             }}
                             className="w-full text-left px-3.5 py-1.5 text-[12px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center gap-2.5 transition cursor-pointer"
                         >
@@ -1364,7 +1433,7 @@ export default function TrashPage() {
                             type="button"
                             onClick={() => {
                                 setActiveMenuId(null);
-                                window.open(`http://localhost:8080/api/v1/files/${item.id}/stream`, '_blank');
+                                handleDownloadTrashItem(item);
                             }}
                             className="w-full text-left px-3.5 py-1.5 text-[12px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center gap-2.5 transition cursor-pointer"
                         >

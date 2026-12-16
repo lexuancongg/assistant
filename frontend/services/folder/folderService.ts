@@ -13,10 +13,12 @@ export interface FolderPermissionDto {
     createdAt: string;
     inherited?: boolean;
     inheritedFromName?: string;
+    subjectAvatarUrl?: string;
 }
 
 export interface FolderPermissionUpdateDto {
     accessScope?: string;
+    generalRole?: 'VIEWER' | 'EDITOR';
     ownerId?: number | string;
     permissions: Array<{
         subjectType: 'DEPARTMENT' | 'USER';
@@ -57,7 +59,15 @@ export class FolderService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Không thể tải cây thư mục");
+    }
+
+    public async getSharedWithMeFolders(): Promise<any[]> {
+        const response = await apiClient.get(`${this.baseUrl}/shared-with-me`);
+        if (response.ok) {
+            return await response.json();
+        }
+        throw await extractApiError(response, "Không thể tải thư mục được chia sẻ");
     }
 
     public async createFolder(folder: FolderCreateRequest): Promise<any> {
@@ -124,6 +134,22 @@ export class FolderService {
             return await response.json();
         }
         throw response;
+    }
+
+    public async downloadFolder(folderId: string | number, folderName?: string): Promise<void> {
+        const response = await apiClient.get(`${this.baseUrl}/${folderId}/download`);
+        if (!response.ok) {
+            throw await extractApiError(response, "Không thể tải xuống thư mục");
+        }
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${(folderName || `folder_${folderId}`).replace(/[\\/:*?"<>|]/g, '_')}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.URL.revokeObjectURL(url);
     }
 }
 

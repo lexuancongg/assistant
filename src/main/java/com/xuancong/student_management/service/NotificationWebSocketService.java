@@ -60,9 +60,9 @@ public class NotificationWebSocketService {
      */
     public void notifyFileUploadPermissions(FileItem fileItem, Long folderId, User uploader) {
         String uploaderName = uploader != null ? uploader.getName() : "Một người dùng";
-        String uploaderAvatar = uploaderName != null && !uploaderName.isBlank()
-                ? uploaderName.substring(0, 1).toUpperCase()
-                : "U";
+        String uploaderAvatar = uploader != null && uploader.getAvatarUrl() != null && !uploader.getAvatarUrl().isBlank()
+                ? uploader.getAvatarUrl()
+                : null;
 
         String folderName = "Tất cả file";
         if (folderId != null) {
@@ -143,9 +143,9 @@ public class NotificationWebSocketService {
      */
     public void notifyAccessRequest(AccessRequest request, User requester, User targetOwner, List<User> admins) {
         String requesterName = requester != null && requester.getName() != null ? requester.getName() : "Người dùng";
-        String requesterAvatar = requesterName != null && !requesterName.isBlank()
-                ? requesterName.substring(0, 1).toUpperCase()
-                : "U";
+        String requesterAvatar = requester != null && requester.getAvatarUrl() != null && !requester.getAvatarUrl().isBlank()
+                ? requester.getAvatarUrl()
+                : null;
 
         String targetName = request.getFileName() != null ? request.getFileName() : (request.getFolderName() != null ? request.getFolderName() : "Tài liệu");
         String levelText = request.getRequestedLevel() == PermissionLevel.EDITOR ? "Chỉnh sửa" : "Xem";

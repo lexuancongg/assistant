@@ -9,6 +9,8 @@
 		<relativePath/>
 	</parent>
 	<groupId>com.xuancong</groupId>
+
+
 	<artifactId>student-management</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>student-management</name>

@@ -27,9 +27,25 @@ export function normalizeUrl(url: string): string {
 
 let refreshInProgress: Promise<boolean> | null = null;
 
+function getActiveAuthStorage(): Storage | null {
+    if (typeof window === 'undefined') return null;
+    try {
+        if (window.localStorage.getItem('accessToken') || window.localStorage.getItem('refreshToken')) {
+            return window.localStorage;
+        }
+        if (window.sessionStorage.getItem('accessToken') || window.sessionStorage.getItem('refreshToken')) {
+            return window.sessionStorage;
+        }
+        return window.localStorage;
+    } catch {
+        return null;
+    }
+}
+
 function getAccessToken(): string | null {
     try {
-        return typeof window !== 'undefined' ? window.localStorage.getItem('accessToken') : null;
+        if (typeof window === 'undefined') return null;
+        return window.localStorage.getItem('accessToken') ?? window.sessionStorage.getItem('accessToken');
     } catch {
         return null;
     }
@@ -38,15 +54,20 @@ function getAccessToken(): string | null {
 function setAccessToken(token: string | null) {
     try {
         if (typeof window !== 'undefined') {
-            if (token) window.localStorage.setItem('accessToken', token);
-            else window.localStorage.removeItem('accessToken');
+            const storage = getActiveAuthStorage() ?? window.localStorage;
+            if (token) storage.setItem('accessToken', token);
+            else {
+                window.localStorage.removeItem('accessToken');
+                window.sessionStorage.removeItem('accessToken');
+            }
         }
     } catch (e) {}
 }
 
 function getRefreshToken(): string | null {
     try {
-        return typeof window !== 'undefined' ? window.localStorage.getItem('refreshToken') : null;
+        if (typeof window === 'undefined') return null;
+        return window.localStorage.getItem('refreshToken') ?? window.sessionStorage.getItem('refreshToken');
     } catch {
         return null;
     }
@@ -55,8 +76,12 @@ function getRefreshToken(): string | null {
 function setRefreshToken(token: string | null) {
     try {
         if (typeof window !== 'undefined') {
-            if (token) window.localStorage.setItem('refreshToken', token);
-            else window.localStorage.removeItem('refreshToken');
+            const storage = getActiveAuthStorage() ?? window.localStorage;
+            if (token) storage.setItem('refreshToken', token);
+            else {
+                window.localStorage.removeItem('refreshToken');
+                window.sessionStorage.removeItem('refreshToken');
+            }
         }
     } catch (e) {}
 }
@@ -64,9 +89,11 @@ function setRefreshToken(token: string | null) {
 function clearAuthStorage() {
     try {
         if (typeof window !== 'undefined') {
-            window.localStorage.removeItem('accessToken');
-            window.localStorage.removeItem('refreshToken');
-            window.localStorage.removeItem('authUsername');
+            for (const storage of [window.localStorage, window.sessionStorage]) {
+                storage.removeItem('accessToken');
+                storage.removeItem('refreshToken');
+                storage.removeItem('authUsername');
+            }
         }
     } catch (e) {}
 }

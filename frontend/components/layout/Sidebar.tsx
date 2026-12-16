@@ -7,17 +7,11 @@ import UserAvatar from '@/components/common/UserAvatar';
 import {
     LayoutDashboard,
     Home,
-    FolderTree,
-    Bot,
-    ShieldCheck,
     Building2,
-    ClipboardList,
     Menu,
     LogOut,
-    MoreVertical,
     Trash2,
     Users,
-    Settings,
     HardDrive,
     Bell,
     Sparkles,
@@ -25,13 +19,7 @@ import {
     FolderOpen,
     ChevronRight,
     ChevronDown,
-    Plus,
-    Clock,
     Star,
-    Upload,
-    FolderPlus,
-    FileText,
-    BarChart3,
     KeyRound,
 } from 'lucide-react';
 import authenticationService from '@/services/auth/authenticationService';
@@ -41,15 +29,7 @@ import fileManagementService from '@/services/files/fileManagementService';
 import toast from 'react-hot-toast';
 import FolderContextMenu, { FolderContextTarget } from '@/components/common/FolderContextMenu';
 import { CreateFolderModal, RenameFolderModal } from '@/components/files/FileModals';
-import apiClient from '@/utils/api/apiClientFixed';
-
-interface NavLinkItem {
-    href: string;
-    label: string;
-    icon: React.ElementType;
-    badge?: string;
-    badgeColor?: string;
-}
+import apiClient, { API_ROOT } from '@/utils/api/apiClientFixed';
 
 // Custom-designed modern Enterprise AI Assistant / Docs Logo
 function EnterpriseLogo({ className = "w-8 h-8" }: { className?: string }) {
@@ -118,7 +98,8 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
     const pathname = usePathname();
     const router = useRouter();
     const searchParams = useSearchParams();
-    const activeFolderId = searchParams?.get('folderId') || null;
+    const rawFolderId = searchParams?.get('folderId');
+    const activeFolderId = rawFolderId && rawFolderId !== 'all' ? rawFolderId : null;
 
     const [user, setUser] = useState<{ name: string; role: string; email?: string; avatarUrl?: string }>({
         name: '',
@@ -131,7 +112,6 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
     const [sidebarFolderTree, setSidebarFolderTree] = useState<any[]>([]);
     const [isDriveExpanded, setIsDriveExpanded] = useState<boolean>(false);
     const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(new Set());
-    const [showNewMenu, setShowNewMenu] = useState<boolean>(false);
     const [folderContextMenu, setFolderContextMenu] = useState<{
         isOpen: boolean;
         position: { x: number; y: number };
@@ -147,7 +127,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
     useEffect(() => {
         const syncUserData = () => {
             if (typeof window !== 'undefined') {
-                const stored = window.localStorage.getItem('user');
+                const stored = window.localStorage.getItem('user') || window.sessionStorage.getItem('user');
                 if (stored) {
                     try {
                         const parsed = JSON.parse(stored);
@@ -156,18 +136,43 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         const email = parsed.email || '';
                         const avatarUrl = parsed.avatarUrl || '';
                         setUser({ name, role, email, avatarUrl });
-                    } catch (e) {}
+                        return;
+                    } catch {}
                 }
+                setUser({ name: '', role: '', email: '', avatarUrl: '' });
+            }
+        };
+
+        const handleStorageChange = (e: StorageEvent) => {
+            if (e.key === 'user' || e.key === null) {
+                syncUserData();
             }
         };
 
         syncUserData();
+
+        apiClient
+            .get(`${API_ROOT}/api/v1/auth/me`)
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+                if (data?.authenticated && data?.user) {
+                    const role = (data.user.role || '').replace('ROLE_', '').toUpperCase();
+                    setUser({
+                        name: data.user.name || data.user.email || 'Người dùng',
+                        role,
+                        email: data.user.email || '',
+                        avatarUrl: data.user.avatarUrl || '',
+                    });
+                }
+            })
+            .catch(() => {});
+
         window.addEventListener('user-profile-updated', syncUserData);
-        window.addEventListener('storage', syncUserData);
+        window.addEventListener('storage', handleStorageChange);
 
         return () => {
             window.removeEventListener('user-profile-updated', syncUserData);
-            window.removeEventListener('storage', syncUserData);
+            window.removeEventListener('storage', handleStorageChange);
         };
     }, []);
 
@@ -213,25 +218,32 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
     }, []);
 
     useEffect(() => {
-        fetchPendingCount();
+        const canApproveRequests = user.role === 'ADMIN' || user.role === 'MANAGER';
+        if (canApproveRequests) {
+            fetchPendingCount();
+        }
         loadSidebarFolderTree();
 
-        const interval = setInterval(() => {
-            fetchPendingCount();
-        }, 25000);
+        const interval = canApproveRequests
+            ? setInterval(() => {
+                  fetchPendingCount();
+              }, 25000)
+            : null;
 
-        const handleWs = () => fetchPendingCount();
+        const handleWs = () => {
+            if (canApproveRequests) fetchPendingCount();
+        };
         const handleTreeUpdated = () => loadSidebarFolderTree();
 
         window.addEventListener('new_ws_notification', handleWs);
         window.addEventListener('folder_tree_updated', handleTreeUpdated);
 
         return () => {
-            clearInterval(interval);
+            if (interval) clearInterval(interval);
             window.removeEventListener('new_ws_notification', handleWs);
             window.removeEventListener('folder_tree_updated', handleTreeUpdated);
         };
-    }, [fetchPendingCount, loadSidebarFolderTree]);
+    }, [fetchPendingCount, loadSidebarFolderTree, user.role]);
 
     // Auto-expand parents ONLY when activeFolderId is a specific subfolder (not root/all)
     useEffect(() => {
@@ -318,7 +330,6 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
 
             // Bắn event để cây thư mục sidebar và trang /files cùng cập nhật
             window.dispatchEvent(new CustomEvent('folder_tree_updated'));
-            loadSidebarFolderTree();
         } catch (err: any) {
             console.error('Failed to create folder:', err);
             const msg = err?.message || 'Tạo thư mục thất bại';
@@ -361,7 +372,6 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
             await forderService.renameFolder(renamingFolder.id, trimmedName);
             toast.success(`Đã đổi tên thư mục thành "${trimmedName}"!`);
             window.dispatchEvent(new CustomEvent('folder_tree_updated'));
-            loadSidebarFolderTree();
         } catch (err: any) {
             console.error('Failed to rename folder:', err);
             const msg = err?.message || 'Đổi tên thư mục thất bại';
@@ -376,7 +386,6 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
             await forderService.deleteFolder(folder.id);
             toast.success(`Đã chuyển thư mục "${folder.name}" vào thùng rác thành công!`);
             window.dispatchEvent(new CustomEvent('folder_tree_updated'));
-            loadSidebarFolderTree();
         } catch (err: any) {
             console.error('Failed to delete folder:', err);
             toast.error(err?.message || 'Chuyển thư mục vào thùng rác thất bại');
@@ -396,20 +405,18 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
         });
     };
 
-    // Close "+ Mới" menu when clicking outside
-    useEffect(() => {
-        const handleDocClick = (e: MouseEvent) => {
-            if (!(e.target as HTMLElement).closest('.new-menu-container')) {
-                setShowNewMenu(false);
-            }
-        };
-        document.addEventListener('click', handleDocClick);
-        return () => document.removeEventListener('click', handleDocClick);
-    }, []);
-
     // Drag & Drop states and hover auto-expand timer
     const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
     const hoverExpandTimerRef = React.useRef<{ folderId: string; timer: NodeJS.Timeout } | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (hoverExpandTimerRef.current?.timer) {
+                clearTimeout(hoverExpandTimerRef.current.timer);
+                hoverExpandTimerRef.current = null;
+            }
+        };
+    }, []);
 
     const clearHoverExpandTimer = () => {
         if (hoverExpandTimerRef.current?.timer) {
@@ -549,7 +556,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
     const isDriveActive = pathname.startsWith('/files');
 
     // Recursive render of tree folders in the sidebar with clear visual hierarchy
-    const renderSidebarFolderNodes = (nodes: any[], depth = 0): React.ReactNode => {
+    const renderSidebarFolderNodes = (nodes: any[]): React.ReactNode => {
         if (!Array.isArray(nodes) || nodes.length === 0) return null;
 
         return nodes.map((node) => {
@@ -589,18 +596,20 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                                 folder: { id: node.id, name: node.name },
                             });
                         }}
-                        className={`flex items-center gap-1.5 py-1 px-2 rounded-full text-[12px] transition-all cursor-pointer select-none group ${
+                        className={`flex items-center gap-1.5 py-1 px-2 rounded-full text-[12px] font-normal transition-all cursor-pointer select-none group ${
                             isDragOver
-                                ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/80 dark:text-blue-100 ring-2 ring-blue-500 scale-[1.01] font-semibold shadow-xs'
+                                ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/80 dark:text-blue-100 ring-2 ring-blue-500 scale-[1.01] shadow-xs'
                                 : isCurrentActive
-                                ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                         }`}
                         title={node.name}
                     >
                         {hasChildren ? (
                             <button
                                 type="button"
+                                aria-label={isExpanded ? `Thu gọn ${node.name}` : `Mở rộng ${node.name}`}
+                                aria-expanded={isExpanded}
                                 onClick={(e) => {
                                     e.stopPropagation();
                                     toggleFolderExpand(node.id);
@@ -618,13 +627,13 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         )}
 
                         {isDragOver ? (
-                            <FolderOpen className="w-4 h-4 shrink-0 text-blue-600 fill-blue-500/30 animate-pulse" />
+                            <FolderOpen className="w-4 h-4 shrink-0 text-blue-600 animate-pulse" />
                         ) : (
                             <Folder
                                 className={`w-4 h-4 shrink-0 ${
                                     isCurrentActive
-                                        ? 'text-blue-600 fill-blue-500/20'
-                                        : 'text-[#444746] dark:text-slate-400 fill-[#444746]/20'
+                                        ? 'text-[#001d35] dark:text-[#c2e7ff]'
+                                        : 'text-[#444746] dark:text-slate-400'
                                 }`}
                             />
                         )}
@@ -634,7 +643,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                     {/* Children nested with clear indentation and vertical guide line */}
                     {isExpanded && hasChildren && (
                         <div className="relative ml-3.5 pl-2 border-l border-gray-200 dark:border-slate-700/60 space-y-0.5 mt-0.5">
-                            {renderSidebarFolderNodes(subNodes, depth + 1)}
+                            {renderSidebarFolderNodes(subNodes)}
                         </div>
                     )}
                 </div>
@@ -698,12 +707,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/home"
                             title={!isOpen ? 'Home' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/home'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
                             <Home className={`w-4 h-4 shrink-0 ${pathname === '/home' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -714,12 +723,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/ai"
                             title={!isOpen ? 'Hỏi Gemini' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/ai'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
                             <Sparkles className={`w-4 h-4 shrink-0 ${pathname === '/ai' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-blue-600 dark:text-blue-400'}`} />
@@ -730,12 +739,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/"
                             title={!isOpen ? 'Tổng quan' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
                             <LayoutDashboard className={`w-4 h-4 shrink-0 ${pathname === '/' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -746,12 +755,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/activity"
                             title={!isOpen ? 'Activity' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/activity'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
                             <Bell className={`w-4 h-4 shrink-0 ${pathname === '/activity' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -778,12 +787,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                                     onDragOver={handleDriveRootDragOver}
                                     onDragLeave={handleDriveRootDragLeave}
                                     onDrop={(e) => handleFolderDrop(null, 'Drive của tôi', e)}
-                                    className={`flex items-center gap-1.5 py-1.5 px-2 rounded-full text-[12px] transition-all cursor-pointer select-none group ${
+                                    className={`flex items-center gap-1.5 py-1.5 px-2 rounded-full text-[12px] font-normal transition-all cursor-pointer select-none group ${
                                         dragOverFolderId === 'root'
-                                            ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/80 dark:text-blue-100 ring-2 ring-blue-500 scale-[1.01] font-semibold shadow-xs'
+                                            ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/80 dark:text-blue-100 ring-2 ring-blue-500 scale-[1.01] shadow-xs'
                                             : isDriveActive && !activeFolderId
-                                            ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                            : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                            ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                            : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                                     }`}
                                     title="Drive của tôi"
                                 >
@@ -825,10 +834,10 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                                         folder: { id: 'all', name: 'Drive của tôi', isRoot: true },
                                     });
                                 }}
-                                className={`flex items-center justify-center h-9 w-9 mx-auto rounded-full text-[12px] transition-colors ${
+                                className={`flex items-center justify-center h-9 w-9 mx-auto rounded-full text-[12px] font-normal transition-colors ${
                                     isDriveActive
-                                        ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                        : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 font-normal'
+                                        ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                        : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60'
                                 }`}
                             >
                                 <HardDrive className={`w-4 h-4 shrink-0 ${isDriveActive ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -839,12 +848,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/shared-with-me"
                             title={!isOpen ? 'Được chia sẻ với tôi' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/shared-with-me'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
                             <Users className={`w-4 h-4 shrink-0 ${pathname === '/shared-with-me' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -855,15 +864,15 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/starred"
                             title={!isOpen ? 'Có gắn dấu sao' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/starred'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
-                            <Star className={`w-4 h-4 shrink-0 ${pathname === '/starred' ? 'text-[#001d35] dark:text-[#c2e7ff] fill-current' : 'text-[#444746] dark:text-slate-400'}`} />
+                            <Star className={`w-4 h-4 shrink-0 ${pathname === '/starred' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
                             {isOpen && <span className="truncate">Có gắn dấu sao</span>}
                         </Link>
 
@@ -871,12 +880,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         <Link
                             href="/trash"
                             title={!isOpen ? 'Thùng rác' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname === '/trash'
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
                             <Trash2 className={`w-4 h-4 shrink-0 ${pathname === '/trash' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -898,22 +907,33 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         {/* Yêu cầu quyền truy cập (Access Requests) */}
                         <Link
                             href="/access-requests"
-                            title={!isOpen ? 'Yêu cầu quyền truy cập' : undefined}
-                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                            title={!isOpen ? `Yêu cầu quyền truy cập${pendingCount > 0 ? ` (${pendingCount})` : ''}` : undefined}
+                            className={`relative flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
                                 pathname.startsWith('/access-requests')
-                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                             }`}
                         >
-                            <KeyRound className={`w-4 h-4 shrink-0 ${pathname.startsWith('/access-requests') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                            <div className="relative shrink-0">
+                                <KeyRound className={`w-4 h-4 ${pathname.startsWith('/access-requests') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                                {!isOpen && pendingCount > 0 && (
+                                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#0b57d0] dark:bg-sky-400 ring-2 ring-white dark:ring-slate-900" />
+                                )}
+                            </div>
                             {isOpen && (
-                                <div className="flex-1 flex items-center justify-between min-w-0">
+                                <div className="flex-1 flex items-center justify-between gap-2 min-w-0">
                                     <span className="truncate">Yêu cầu quyền truy cập</span>
                                     {pendingCount > 0 && (
-                                        <span className="ml-1.5 px-1.5 py-0.2 rounded-full text-[9.5px] font-medium shrink-0 bg-red-500 text-white font-bold">
-                                            {pendingCount}
+                                        <span
+                                            className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-normal leading-none tabular-nums shrink-0 ${
+                                                pathname.startsWith('/access-requests')
+                                                    ? 'bg-[#001d35]/10 text-[#001d35] dark:bg-white/15 dark:text-[#c2e7ff]'
+                                                    : 'bg-[#e8f0fe] text-[#0b57d0] dark:bg-sky-900/40 dark:text-sky-300'
+                                            }`}
+                                        >
+                                            {pendingCount > 99 ? '99+' : pendingCount}
                                         </span>
                                     )}
                                 </div>
@@ -921,16 +941,16 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         </Link>
 
                         {/* Quản lý Phòng ban */}
-                        {(user.role === 'ADMIN' || user.role === 'ROLE_ADMIN' || !user.role) && (
+                        {user.role === 'ADMIN' && (
                             <Link
                                 href="/departments"
                                 title={!isOpen ? 'Quản lý phòng ban' : undefined}
-                                className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                                className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                     isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                                 } ${
                                     pathname.startsWith('/departments')
-                                        ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                        : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                        ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                        : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                                 }`}
                             >
                                 <Building2 className={`w-4 h-4 shrink-0 ${pathname.startsWith('/departments') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
@@ -939,16 +959,16 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         )}
 
                         {/* Quản lý Nhân viên */}
-                        {(user.role === 'ADMIN' || user.role === 'ROLE_ADMIN' || !user.role) && (
+                        {user.role === 'ADMIN' && (
                             <Link
                                 href="/users"
                                 title={!isOpen ? 'Quản lý nhân viên' : undefined}
-                                className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                                className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                     isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                                 } ${
                                     pathname.startsWith('/users')
-                                        ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
-                                        : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100 font-normal'
+                                        ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                        : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                                 }`}
                             >
                                 <Users className={`w-4 h-4 shrink-0 ${pathname.startsWith('/users') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />

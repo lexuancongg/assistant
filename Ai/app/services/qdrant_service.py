@@ -139,10 +139,13 @@ class QdrantService:
             if doc_int is not None:
                 should_conds.append(FieldCondition(key="document_id", match=MatchValue(value=doc_int)))
             must_conditions.append(Filter(should=should_conds))
-        elif allowed_document_ids is not None:
+
+        if allowed_document_ids is not None:
             str_ids = [str(d) for d in allowed_document_ids if str(d) not in ("0", "", "None")]
             int_ids = []
             for d in allowed_document_ids:
+                if str(d) in ("0", "", "None"):
+                    continue
                 try:
                     int_ids.append(int(d))
                 except (ValueError, TypeError):
@@ -156,7 +159,7 @@ class QdrantService:
 
             if should_clauses:
                 must_conditions.append(Filter(should=should_clauses))
-            elif len(allowed_document_ids) == 0:
+            else:
                 return []
 
         if department_id is not None and str(department_id) not in ("0", "", "None"):

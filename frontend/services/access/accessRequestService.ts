@@ -1,4 +1,5 @@
 import apiClient, { API_ROOT } from "@/utils/api/apiClientFixed";
+import { extractApiError } from "@/utils/api/errorHelper";
 
 export interface AccessRequestCreateDto {
     folderId?: number | string;
@@ -65,7 +66,7 @@ class AccessRequestService {
         if (response.ok) {
             return await response.json();
         }
-        return [];
+        throw await extractApiError(response, "Không thể tải danh sách yêu cầu");
     }
 
     public async getMyRequests(): Promise<AccessRequestDto[]> {
@@ -73,7 +74,7 @@ class AccessRequestService {
         if (response.ok) {
             return await response.json();
         }
-        return [];
+        throw await extractApiError(response, "Không thể tải yêu cầu của bạn");
     }
 
     public async getPendingRequests(): Promise<AccessRequestDto[]> {
@@ -81,7 +82,7 @@ class AccessRequestService {
         if (response.ok) {
             return await response.json();
         }
-        return [];
+        throw await extractApiError(response, "Không thể tải yêu cầu chờ duyệt");
     }
 
     public async getPendingCount(): Promise<number> {
@@ -90,7 +91,7 @@ class AccessRequestService {
             const data = await response.json();
             return data.pendingCount || 0;
         }
-        return 0;
+        throw await extractApiError(response, "Không thể đếm yêu cầu chờ duyệt");
     }
 
     public async approveRequest(id: number | string): Promise<AccessRequestDto> {
@@ -98,7 +99,7 @@ class AccessRequestService {
         if (response.ok) {
             return await response.json();
         }
-        throw new Error("Không thể duyệt yêu cầu");
+        throw await extractApiError(response, "Không thể duyệt yêu cầu");
     }
 
     public async rejectRequest(id: number | string): Promise<AccessRequestDto> {
@@ -106,7 +107,7 @@ class AccessRequestService {
         if (response.ok) {
             return await response.json();
         }
-        throw new Error("Không thể từ chối yêu cầu");
+        throw await extractApiError(response, "Không thể từ chối yêu cầu");
     }
 }
 

@@ -58,6 +58,17 @@ class EnterpriseAgentEngine:
         self.client = genai.Client(api_key=api_key)
         self.model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
+    @staticmethod
+    def _parse_json_response(raw_text: str) -> Dict[str, Any]:
+        cleaned = (raw_text or "").strip()
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:]
+        elif cleaned.startswith("```"):
+            cleaned = cleaned[3:]
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3]
+        return json.loads(cleaned.strip())
+
     def _classify_intent(
         self,
         question: str,
@@ -118,15 +129,7 @@ class EnterpriseAgentEngine:
                     },
                 )
             )
-            raw_text = response.text.strip()
-            if raw_text.startswith("```json"):
-                raw_text = raw_text[7:]
-            if raw_text.startswith("```"):
-                raw_text = raw_text[3:]
-            if raw_text.endswith("```"):
-                raw_text = raw_text[:-3]
-            raw_text = raw_text.strip()
-            data = json.loads(raw_text)
+            data = self._parse_json_response(response.text)
 
             valid_intents = {
                 "FILE_METADATA_INQUIRY",
@@ -214,14 +217,7 @@ class EnterpriseAgentEngine:
                     },
                 )
             )
-            raw_text = response.text.strip()
-            if raw_text.startswith("```json"):
-                raw_text = raw_text[7:]
-            if raw_text.startswith("```"):
-                raw_text = raw_text[3:]
-            if raw_text.endswith("```"):
-                raw_text = raw_text[:-3]
-            data = json.loads(raw_text.strip())
+            data = self._parse_json_response(response.text)
 
             score = float(data.get("groundednessScore", 0.92))
             score = max(0.0, min(1.0, score))
@@ -369,10 +365,10 @@ Lưu ý:
 - Nếu câu hỏi KHÔNG liên quan đến bất kỳ tệp nào trong [TÀI LIỆU KHÔNG CÓ QUYỀN TRUY CẬP] hoặc chỉ hỏi về tệp trong [TÀI LIỆU ĐƯỢC PHÉP TRUY CẬP]: isTargetingForbidden = false.
 
 [TÀI LIỆU KHÔNG CÓ QUYỀN TRUY CẬP]:
-{json.dumps(forbidden_files, ensure_ascii=False)}
+{json.dumps(forbidden_files[:150], ensure_ascii=False)}
 
 [TÀI LIỆU ĐƯỢC PHÉP TRUY CẬP]:
-{json.dumps(available_files or [], ensure_ascii=False)}
+{json.dumps((available_files or [])[:150], ensure_ascii=False)}
 
 Câu hỏi của người dùng: "{question}"
 
@@ -393,11 +389,7 @@ BẮT BUỘC TRẢ VỀ JSON:
                     },
                 )
             )
-            raw = response.text.strip()
-            if raw.startswith("```json"): raw = raw[7:]
-            if raw.startswith("```"): raw = raw[3:]
-            if raw.endswith("```"): raw = raw[:-3]
-            data = json.loads(raw.strip())
+            data = self._parse_json_response(response.text)
             if data.get("isTargetingForbidden"):
                 return data
         except Exception as e:
@@ -460,6 +452,64 @@ BẮT BUỘC TRẢ VỀ JSON:
 
         scored.sort(key=lambda x: x[0], reverse=True)
         return [doc_id for _, doc_id in scored[:5]]
+
+    def retrieve_candidates(
+        self,
+        question: str,
+        document_id: Optional[Any] = None,
+        allowed_document_ids: Optional[List[Any]] = None,
+        department_id: Optional[Any] = None,
+        company_id: Optional[Any] = None,
+        document_names: Optional[Dict[str, str]] = None,
+        extra_target_files: Optional[List[str]] = None,
+    ) -> tuple[List[Dict[str, Any]], List[str]]:
+        """
+        Truy xuất ứng viên từ Qdrant kèm lọc RBAC và truy xuất bổ sung cho các tài liệu khớp tên/mục tiêu.
+        """
+        query_vector = self.embedding_service.embed([question], is_query=True)[0]
+        search_top_k = 40 if (document_id is None and allowed_document_ids and len(allowed_document_ids) > 1) else 25
+        candidate_chunks = self.qdrant_service.search(
+            query_vector=query_vector,
+            document_id=document_id,
+            top_k=search_top_k,
+            allowed_document_ids=allowed_document_ids,
+            department_id=department_id,
+            company_id=company_id,
+        )
+
+        matched_doc_ids = self._match_doc_ids_by_name(question, document_names)
+        if extra_target_files and document_names:
+            name_to_id = {v.strip().lower(): str(k) for k, v in document_names.items() if v}
+            for tf in extra_target_files:
+                tf_lower = tf.strip().lower()
+                if tf_lower in name_to_id:
+                    if name_to_id[tf_lower] not in matched_doc_ids:
+                        matched_doc_ids.append(name_to_id[tf_lower])
+                else:
+                    for mid in self._match_doc_ids_by_name(tf, document_names):
+                        if mid not in matched_doc_ids:
+                            matched_doc_ids.append(mid)
+
+        if matched_doc_ids and document_id is None:
+            if allowed_document_ids is not None:
+                allowed_set = {str(d) for d in allowed_document_ids}
+                matched_doc_ids = [d for d in matched_doc_ids if d in allowed_set]
+            if matched_doc_ids:
+                targeted_chunks = self.qdrant_service.search(
+                    query_vector=query_vector,
+                    document_id=None,
+                    top_k=10,
+                    allowed_document_ids=matched_doc_ids,
+                    department_id=department_id,
+                    company_id=company_id,
+                )
+                seen_ids = {str(c.get("id")) for c in candidate_chunks}
+                for tc in targeted_chunks:
+                    if str(tc.get("id")) not in seen_ids:
+                        candidate_chunks.append(tc)
+                        seen_ids.add(str(tc.get("id")))
+
+        return candidate_chunks, matched_doc_ids
 
     def run_workflow(
         self,
@@ -552,45 +602,15 @@ BẮT BUỘC TRẢ VỀ JSON:
         # -------------------------------------------------------------
         # 2. RETRIEVAL AGENT: Truy xuất vector bảo mật từ Qdrant
         # -------------------------------------------------------------
-        query_vector = self.embedding_service.embed([question], is_query=True)[0]
-        search_top_k = 40 if (document_id is None and allowed_document_ids and len(allowed_document_ids) > 1) else 25
-        candidate_chunks = self.qdrant_service.search(
-            query_vector=query_vector,
+        candidate_chunks, matched_doc_ids = self.retrieve_candidates(
+            question=question,
             document_id=document_id,
-            top_k=search_top_k,
             allowed_document_ids=allowed_document_ids,
             department_id=department_id,
-            company_id=company_id
+            company_id=company_id,
+            document_names=document_names,
+            extra_target_files=router_result.get("targetFiles") or [],
         )
-
-        # Nếu câu hỏi (hoặc RouterAgent dựa trên ngữ cảnh/dịch nghĩa) khớp tên tài liệu trong phạm vi được phép,
-        # truy xuất bổ sung trực tiếp trên các tài liệu đó để tránh bị các tài liệu khác trong Toàn bộ Drive đẩy ra khỏi top_k.
-        matched_doc_ids = self._match_doc_ids_by_name(question, document_names)
-        router_target_files = router_result.get("targetFiles") or []
-        if router_target_files and document_names:
-            name_to_id = {v.strip().lower(): str(k) for k, v in document_names.items() if v}
-            for tf in router_target_files:
-                tf_lower = tf.strip().lower()
-                if tf_lower in name_to_id and name_to_id[tf_lower] not in matched_doc_ids:
-                    matched_doc_ids.append(name_to_id[tf_lower])
-        if matched_doc_ids and document_id is None:
-            if allowed_document_ids is not None:
-                allowed_set = {str(d) for d in allowed_document_ids}
-                matched_doc_ids = [d for d in matched_doc_ids if d in allowed_set]
-            if matched_doc_ids:
-                targeted_chunks = self.qdrant_service.search(
-                    query_vector=query_vector,
-                    document_id=None,
-                    top_k=10,
-                    allowed_document_ids=matched_doc_ids,
-                    department_id=department_id,
-                    company_id=company_id
-                )
-                seen_ids = {str(c.get("id")) for c in candidate_chunks}
-                for tc in targeted_chunks:
-                    if str(tc.get("id")) not in seen_ids:
-                        candidate_chunks.append(tc)
-                        seen_ids.add(str(tc.get("id")))
 
         filter_info = f"áp dụng RBAC với {len(allowed_document_ids)} tài liệu được phép" if allowed_document_ids else "truy xuất trên toàn bộ kho tài liệu hợp lệ"
         traces.append(AgentTraceStep(
@@ -602,30 +622,23 @@ BẮT BUỘC TRẢ VỀ JSON:
         # -------------------------------------------------------------
         # 3. RERANK AGENT: Hybrid Cross-Scoring
         # -------------------------------------------------------------
-        reranked_chunks = self.reranker_service.rerank(query=question, candidates=candidate_chunks)
+        is_multi_doc = document_id is None and (not allowed_document_ids or len(allowed_document_ids) > 1)
+        if detected_intent == "FILE_METADATA_INQUIRY" and is_multi_doc:
+            top_n, max_per_doc = 10, 1
+        elif is_multi_doc:
+            top_n, max_per_doc = 8, 2
+        else:
+            top_n, max_per_doc = 5, 5
 
-        # Lọc các đoạn trích có độ liên quan thực tế (Relevance Threshold & Anti-Drift Guardrail)
-        RELEVANT_THRESHOLD = 0.42
-        matched_doc_id_set = set(matched_doc_ids)
-        relevant_chunks = [
-            c for c in reranked_chunks
-            if (
-                float(c.get("rerank_score", 0.0)) >= RELEVANT_THRESHOLD
-                and (float(c.get("lexical_score", 0.0)) > 0.04 or float(c.get("dense_score", 0.0)) >= 0.68 or c.get("exact_bonus", 0.0) > 0)
-            )
-            or (
-                str(c.get("document_id")) in matched_doc_id_set
-                and float(c.get("dense_score", 0.0)) >= 0.25
-            )
-        ]
-
-        # Nếu là câu hỏi tìm/thông tin file mà có chunk từ file khớp tên, giữ lại tối đa 5 chunk để LLM có đủ nội dung trả lời
-        if not relevant_chunks and matched_doc_id_set and candidate_chunks:
-            relevant_chunks = [
-                c for c in candidate_chunks if str(c.get("document_id")) in matched_doc_id_set
-            ][:5]
-
-        reranked_chunks = relevant_chunks
+        reranked_chunks = self.reranker_service.filter_and_prioritize(
+            query=question,
+            candidates=candidate_chunks,
+            matched_doc_ids=matched_doc_ids,
+            is_multi_doc=is_multi_doc,
+            top_n=top_n,
+            max_per_doc=max_per_doc,
+            matched_dense_threshold=0.25,
+        )
 
         top_score = reranked_chunks[0].get("rerank_score", 0.0) if reranked_chunks else 0.0
         traces.append(AgentTraceStep(
@@ -666,9 +679,9 @@ BẮT BUỘC TRẢ VỀ JSON:
 2. **KIỂM SOÁT PHẠM VI & ĐỐI TƯỢNG TÀI LIỆU (QUAN TRỌNG NHẤT)**:
    - Danh sách các tệp người dùng CÓ QUYỀN TRUY CẬP nằm trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG].
    - **Khi người dùng tìm file, hỏi có file nào hay yêu cầu đưa/liệt kê file theo chủ đề** (ví dụ: "cho tôi file...", "tìm file...", "có file nào về...", ý định `FILE_METADATA_INQUIRY`):
-     + Bắt buộc kiểm tra kỹ danh sách tệp trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG].
-     + Nếu có tệp khớp tên hoặc chủ đề trong danh sách được phép: **CHỈ RA ĐÚNG TÊN TỆP ĐÓ** ngay lập tức (kể cả khi [NGỮ CẢNH TRÍCH XUẤT] rỗng hoặc chỉ có ít đoạn trích).
-     + Chỉ trả lời không tìm thấy khi trong danh sách được phép hoàn toàn KHÔNG CÓ tệp nào phù hợp.
+     + **ƯU TIÊN ĐỐI CHIẾU THEO NỘI DUNG THỰC TẾ** trong `[NGỮ CẢNH TRÍCH XUẤT XÁC THỰC TỪ NỘI DUNG TÀI LIỆU]` trước: bất kỳ tệp nào có đoạn trích nội dung liên quan đến chủ đề người dùng hỏi ĐỀU PHẢI ĐƯỢC LIỆT KÊ, **kể cả khi tên tệp không chứa từ khóa chủ đề** (ví dụ: tệp tên `tuyendung.md` nhưng nội dung bên trong là kế hoạch tuyển dụng thì vẫn là file kế hoạch).
+     + Kết hợp kiểm tra thêm danh sách tên tệp trong `[CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG]` để không bỏ sót tệp khớp tên hoặc chủ đề trong danh sách được phép.
+     + Chỉ trả lời không tìm thấy khi cả nội dung trích xuất lẫn danh sách được phép hoàn toàn KHÔNG CÓ tệp nào phù hợp.
    - **Khi người dùng hỏi tóm tắt, tra cứu nội dung/điều khoản chi tiết bên trong một file cụ thể**:
      + Nếu tệp đó KHÔNG NẰM TRONG danh mục tài liệu được phép của người dùng, HOẶC
      + [NGỮ CẢNH TRÍCH XUẤT] không có nội dung của tệp mà người dùng yêu cầu (và tệp đó không có dữ liệu trích xuất):
@@ -700,7 +713,7 @@ BẮT BUỘC TRẢ VỀ JSON:
 ---
 ### YÊU CẦU:
 - Khi người dùng hỏi về một tệp cụ thể mà tệp đó không có trong danh mục tài liệu được phép hoặc ngữ cảnh không có nội dung tệp đó: Tuyệt đối không lấy tệp khác thay thế, trả lời ngay rằng không tìm thấy hoặc không có quyền truy cập.
-- Khi người dùng hỏi về danh sách file, số lượng file, thư mục con hoặc cấu trúc thư mục: Bắt buộc dựa vào mục [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG] để trả lời chính xác số lượng và liệt kê đầy đủ tên các tệp/thư mục. TUYỆT ĐỐI KHÔNG dùng các đoạn trích nội dung tài liệu để bịa đặt hoặc nhầm lẫn số lượng file.
+- Khi người dùng hỏi về toàn bộ danh sách file, tổng số lượng file, thư mục con hoặc cấu trúc thư mục: Dựa vào mục [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG] để trả lời chính xác số lượng và liệt kê đầy đủ tên các tệp/thư mục. Khi người dùng tìm/liệt kê file theo chủ đề hoặc nội dung: Ưu tiên đối chiếu theo nội dung thực tế trong [NGỮ CẢNH TRÍCH XUẤT XÁC THỰC TỪ NỘI DUNG TÀI LIỆU] trước (kể cả khi tên tệp không chứa từ khóa chủ đề), kết hợp danh mục tệp được phép.
 - Khi người dùng hỏi về nội dung, dữ kiện, điều khoản bên trong tài liệu: Dựa vào [NGỮ CẢNH TRÍCH XUẤT XÁC THỰC TỪ NỘI DUNG TÀI LIỆU] để trả lời và trích dẫn chuẩn xác.
 - Trả lời trực diện, đúng trọng tâm, không chào hỏi, không kết luận thừa."""
 
@@ -718,7 +731,7 @@ BẮT BUỘC TRẢ VỀ JSON:
                     contents_payload.append(types.Part.from_bytes(data=img_bytes, mime_type=mime))
                     attached_images += 1
                 except Exception as img_err:
-                    pass
+                    logger.warning("Không thể nạp ảnh Visual Grounding %s: %s", img_path, img_err)
 
         if attached_images > 0:
             user_content += "\n\n[LƯU Ý THỊ GIÁC]: Đã đính kèm ảnh gốc của sơ đồ/trang tài liệu. Hãy trực tiếp quan sát ảnh để xác nhận mọi chi tiết và trả lời câu hỏi một cách chuẩn xác tuyệt đối!"
@@ -739,7 +752,7 @@ BẮT BUỘC TRẢ VỀ JSON:
                 },
             )
         )
-        final_answer = response.text
+        final_answer = (getattr(response, "text", None) or "").strip() or "Xin lỗi, tôi chưa nhận được phản hồi hợp lệ từ mô hình AI."
         prompt_tokens = None
         completion_tokens = None
         total_tokens = None

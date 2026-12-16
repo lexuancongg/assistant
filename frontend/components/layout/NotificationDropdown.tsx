@@ -6,6 +6,7 @@ import accessRequestService, { AccessRequestDto } from '@/services/access/access
 import { WsNotification } from '@/hooks/useWebSocketNotification';
 import toast from 'react-hot-toast';
 import Link from 'next/link';
+import UserAvatar from '@/components/common/UserAvatar';
 
 export default function NotificationDropdown() {
     const [isOpen, setIsOpen] = useState(false);
@@ -151,9 +152,12 @@ export default function NotificationDropdown() {
                                     <div key={req.id} className="p-3 hover:bg-gray-50/60 transition space-y-2">
                                         <div className="flex items-start justify-between gap-2">
                                             <div className="flex items-center gap-2 min-w-0">
-                                                <div className="w-7 h-7 rounded-full bg-blue-100 text-blue-700 font-bold text-[11px] flex items-center justify-center shrink-0">
-                                                    {req.requesterAvatar || req.requesterName.charAt(0).toUpperCase()}
-                                                </div>
+                                                <UserAvatar
+                                                    name={req.requesterName}
+                                                    email={req.requesterEmail}
+                                                    avatarUrl={req.requesterAvatar}
+                                                    size="sm"
+                                                />
                                                 <div className="min-w-0">
                                                     <p className="text-xs font-semibold text-gray-900 truncate">
                                                         {req.requesterName}

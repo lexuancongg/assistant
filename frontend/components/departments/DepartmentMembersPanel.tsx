@@ -13,7 +13,10 @@ interface MemberItem {
     avatarInitial?: string;
     avatarColor?: string;
     avatarUrl?: string;
+    status?: string;
 }
+
+const PAGE_SIZE = 10;
 
 export default function DepartmentMembersPanel({
     department,
@@ -29,6 +32,7 @@ export default function DepartmentMembersPanel({
     onRename?: (dept: Department) => void;
 }) {
     const [selectedUserIds, setSelectedUserIds] = useState<(string | number)[]>([]);
+    const [currentPage, setCurrentPage] = useState(1);
     const [openMemberMenuId, setOpenMemberMenuId] = useState<string | number | null>(null);
     const [menuCoords, setMenuCoords] = useState<{ top: number; left: number } | null>(null);
 
@@ -39,6 +43,25 @@ export default function DepartmentMembersPanel({
     const roleMenuRef = useRef<HTMLDivElement>(null);
 
     const members = department.members || [];
+    const totalPages = Math.max(1, Math.ceil(members.length / PAGE_SIZE));
+    const safePage = Math.min(currentPage, totalPages);
+    const startIdx = (safePage - 1) * PAGE_SIZE;
+    const pagedMembers = members.slice(startIdx, startIdx + PAGE_SIZE);
+
+    useEffect(() => {
+        setSelectedUserIds([]);
+        setCurrentPage(1);
+        setOpenMemberMenuId(null);
+        setOpenRoleUserId(null);
+    }, [department.id]);
+
+    useEffect(() => {
+        const validIds = new Set(members.map((m) => m.userId));
+        setSelectedUserIds((prev) => {
+            const next = prev.filter((id) => validIds.has(id));
+            return next.length === prev.length ? prev : next;
+        });
+    }, [members]);
 
     useEffect(() => {
         const handleClose = (e: MouseEvent) => {
@@ -173,10 +196,10 @@ export default function DepartmentMembersPanel({
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-[#F0F0F0] dark:divide-neutral-800/60">
-                            {members.map((member) => {
+                            {pagedMembers.map((member) => {
                                 const isChecked = selectedUserIds.includes(member.userId);
-                                const initial = member.avatarInitial || (member.name ? member.name.charAt(0).toUpperCase() : '?');
                                 const isRoleOpen = openRoleUserId === member.userId;
+                                const isInactive = member.status === 'INACTIVE';
 
                                 return (
                                     <tr
@@ -198,7 +221,7 @@ export default function DepartmentMembersPanel({
                                                 <UserAvatar
                                                     name={member.name}
                                                     email={member.email}
-                                                    avatarUrl={(member as any).avatarUrl}
+                                                    avatarUrl={member.avatarUrl}
                                                     size="base"
                                                 />
                                                 <div className="min-w-0">
@@ -225,8 +248,10 @@ export default function DepartmentMembersPanel({
                                         </td>
                                         <td className="py-2 px-3">
                                             <div className="flex items-center gap-2">
-                                                <span className="w-2 h-2 rounded-full bg-[#137333] shrink-0 inline-block" />
-                                                <span className="text-[13px] text-[#444746] dark:text-neutral-400">Đang hoạt động</span>
+                                                <span className={`w-2 h-2 rounded-full shrink-0 inline-block ${isInactive ? 'bg-gray-400' : 'bg-[#137333]'}`} />
+                                                <span className="text-[13px] text-[#444746] dark:text-neutral-400">
+                                                    {isInactive ? 'Ngừng hoạt động' : 'Đang hoạt động'}
+                                                </span>
                                             </div>
                                         </td>
                                         <td className="py-2 px-3 text-center">
@@ -262,23 +287,29 @@ export default function DepartmentMembersPanel({
             {/* Footer Pagination */}
             <div className="flex items-center justify-between pt-4 border-t border-[#E0E0E0] dark:border-neutral-800 mt-6 text-[12.5px] text-[#747775]">
                 <span>
-                    Hiển thị 1–{members.length} trong {members.length} kết quả
+                    {members.length === 0
+                        ? '0 kết quả'
+                        : `Hiển thị ${startIdx + 1}–${Math.min(startIdx + PAGE_SIZE, members.length)} trong ${members.length} kết quả`}
                 </span>
 
                 <div className="flex items-center gap-1">
                     <button
-                        className="w-7 h-7 rounded-full text-[#747775] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 flex items-center justify-center transition cursor-pointer disabled:opacity-30"
-                        disabled
+                        type="button"
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                        className="w-7 h-7 rounded-full text-[#747775] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 flex items-center justify-center transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                        disabled={safePage <= 1}
                         aria-label="Trang trước"
                     >
                         <ChevronLeft className="w-4 h-4" />
                     </button>
                     <span className="w-7 h-7 rounded-full bg-[#0B57D0] text-white text-[12px] font-medium flex items-center justify-center">
-                        1
+                        {safePage}
                     </span>
                     <button
-                        className="w-7 h-7 rounded-full text-[#747775] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 flex items-center justify-center transition cursor-pointer disabled:opacity-30"
-                        disabled
+                        type="button"
+                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                        className="w-7 h-7 rounded-full text-[#747775] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 flex items-center justify-center transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                        disabled={safePage >= totalPages}
                         aria-label="Trang sau"
                     >
                         <ChevronRight className="w-4 h-4" />
@@ -296,7 +327,7 @@ export default function DepartmentMembersPanel({
                         left: `${roleCoords.left}px`,
                     }}
                     onClick={(e) => e.stopPropagation()}
-                    className="w-44 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-neutral-700 py-1.5 z-[9999] animate-in fade-in duration-100 select-none"
+                    className="w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-[9999] text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200"
                 >
                     {(['Quản trị viên', 'Quản lý', 'Thành viên'] as const).map((roleOption) => {
                         const activeMember = members.find(m => m.userId === openRoleUserId);
@@ -310,10 +341,10 @@ export default function DepartmentMembersPanel({
                                     setOpenRoleUserId(null);
                                     setRoleCoords(null);
                                 }}
-                                className="w-full flex items-center justify-between px-3.5 py-2 text-left text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-neutral-700 text-[#1F1F1F] dark:text-[#E3E3E3] cursor-pointer transition-colors"
+                                className="w-full flex items-center justify-between px-3.5 py-1.5 text-left font-normal hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer transition"
                             >
                                 <span>{roleOption}</span>
-                                {isSelected && <Check className="w-4 h-4 text-[#0B57D0]" />}
+                                {isSelected && <Check className="w-3.5 h-3.5 text-[#0B57D0]" />}
                             </button>
                         );
                     })}
@@ -331,7 +362,7 @@ export default function DepartmentMembersPanel({
                         left: `${menuCoords.left}px`,
                     }}
                     onClick={(e) => e.stopPropagation()}
-                    className="w-44 bg-white dark:bg-[#282A2C] rounded-[8px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-[#E0E0E0] dark:border-neutral-700 py-1.5 z-[9999] animate-in fade-in duration-100"
+                    className="w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-[9999] text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none"
                 >
                     <button
                         type="button"
@@ -341,7 +372,7 @@ export default function DepartmentMembersPanel({
                             setMenuCoords(null);
                             if (target) onOpenRemoveMember(target);
                         }}
-                        className="w-full flex items-center gap-2 px-3.5 py-2 text-[13px] text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 transition cursor-pointer"
+                        className="w-full flex items-center gap-2 px-3.5 py-1.5 font-normal text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 transition cursor-pointer"
                     >
                         <Trash2 className="w-4 h-4 text-[#D93025]" />
                         <span>Xóa khỏi phòng ban</span>

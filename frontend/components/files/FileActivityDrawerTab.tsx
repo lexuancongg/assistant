@@ -40,6 +40,13 @@ interface FileActivityDrawerTabProps {
         description?: string;
         isMe?: boolean;
     } | null;
+    folder?: {
+        id?: number | string;
+        name?: string;
+        createdAt?: string;
+        ownerName?: string;
+        ownerEmail?: string;
+    } | null;
     activityLogs?: ActivityLogDto[];
 }
 
@@ -146,8 +153,9 @@ function getActivityGroupKey(dateInput?: string | number | null): string {
     if (isNaN(d.getTime())) return 'Gần đây';
 
     const now = new Date();
-    const diffMs = now.getTime() - d.getTime();
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((startOfToday - startOfTarget) / (1000 * 60 * 60 * 24));
 
     if (diffDays <= 0) return 'Hôm nay';
     if (diffDays === 1) return 'Hôm qua';
@@ -177,6 +185,7 @@ interface NormalizedActivityItem {
 
 export default function FileActivityDrawerTab({
     file,
+    folder,
     activityLogs,
 }: FileActivityDrawerTabProps) {
     const [selectedDetailNote, setSelectedDetailNote] = useState<NormalizedActivityItem | null>(null);
@@ -200,14 +209,12 @@ export default function FileActivityDrawerTab({
         };
 
         window.addEventListener('activity-log-updated', handleUpdate);
-        const timer = setInterval(fetchLogs, 5000);
 
         return () => {
             isCancelled = true;
             window.removeEventListener('activity-log-updated', handleUpdate);
-            clearInterval(timer);
         };
-    }, [file?.id, file?.updatedAt]);
+    }, [file?.id, file?.updatedAt, folder?.id]);
 
     const effectiveLogs = fetchedLogs.length > 0 ? fetchedLogs : (activityLogs || []);
 
@@ -222,17 +229,17 @@ export default function FileActivityDrawerTab({
         return null;
     }, []);
 
-    // Build list of filtered activities for the current file
+    // Build list of filtered activities for the current file or folder
     const items = useMemo(() => {
-        if (!file) return [];
+        if (!file && !folder) return [];
 
-        const fileIdStr = file.id ? String(file.id) : '';
-        const fileName = file.name || '';
-        const ext = file.fileType || fileName.split('.').pop() || '';
+        const fileIdStr = file?.id ? String(file.id) : '';
+        const fileName = file?.name || '';
+        const ext = file?.fileType || fileName.split('.').pop() || '';
+        const folderName = folder?.name || '';
 
         // 1. Filter out all AI indexing / semantic vector logs
         const matched = effectiveLogs.filter((log) => {
-            // Exclude AI query / indexing
             const actionStr = (log.action || '').toLowerCase();
             const typeStr = (log.type || '').toLowerCase();
             if (
@@ -245,7 +252,15 @@ export default function FileActivityDrawerTab({
                 return false;
             }
 
-            // Match by file ID or file name
+            if (folder) {
+                const logLoc = (log.location || '').trim().toLowerCase();
+                const logTarget = (log.targetName || '').trim().toLowerCase();
+                const meta = log.metadata || {};
+                const metaFolder = String(meta.folderName || meta.toFolder || meta.fromFolder || '').trim().toLowerCase();
+                const targetLower = folderName.trim().toLowerCase();
+                return Boolean(targetLower && (logLoc.includes(targetLower) || logTarget === targetLower || metaFolder === targetLower));
+            }
+
             const logFileId = log.fileId != null ? String(log.fileId) : '';
             const logTarget = (log.targetName || '').trim();
 
@@ -277,6 +292,9 @@ export default function FileActivityDrawerTab({
             if (metaAction === 'MOVE_FILE') {
                 actionType = 'MOVE';
                 actionText = isActorMe ? 'Bạn đã di chuyển một mục' : `${log.actorName} đã di chuyển một mục`;
+            } else if (metaAction === 'RENAME_FILE') {
+                actionType = 'EDIT';
+                actionText = isActorMe ? 'Bạn đã đổi tên một mục' : `${log.actorName} đã đổi tên một mục`;
             } else if (
                 metaAction === 'ONLYOFFICE_NEW_VERSION' ||
                 metaAction === 'ONLYOFFICE_OVERWRITE' ||
@@ -313,8 +331,8 @@ export default function FileActivityDrawerTab({
                 actorEmail: log.actorEmail || undefined,
                 actorAvatarUrl: log.actorAvatarUrl || undefined,
                 isCurrentUser: isActorMe,
-                fileName: log.targetName || fileName,
-                fileType: log.fileType || ext,
+                fileName: log.targetName || fileName || folderName,
+                fileType: log.fileType || ext || 'folder',
                 fromFolder,
                 toFolder,
                 changeDescription: changeDescription.trim() ? changeDescription.trim() : undefined,
@@ -322,8 +340,8 @@ export default function FileActivityDrawerTab({
             });
         });
 
-        // If no matching activities found in DB logs, synthesize realistic activities from the file metadata
-        if (list.length === 0 && file) {
+        // Always keep initial upload/create entry if DB logs don't already include an UPLOAD event
+        if (file && !list.some((item) => item.actionType === 'UPLOAD')) {
             const isMe = !!(
                 file.isMe ||
                 (currentUser?.email && file.uploadedByEmail && currentUser.email.toLowerCase() === file.uploadedByEmail.toLowerCase()) ||
@@ -331,8 +349,7 @@ export default function FileActivityDrawerTab({
                 file.owner === 'tôi'
             );
 
-            // 1. Synthetic Edit Activity if file has been modified or has a description
-            if (file.updatedAt && file.createdAt && file.updatedAt !== file.createdAt) {
+            if (list.length === 0 && file.updatedAt && file.createdAt && file.updatedAt !== file.createdAt) {
                 list.push({
                     id: `synth-edit-${file.id}`,
                     actionType: 'EDIT',
@@ -350,7 +367,6 @@ export default function FileActivityDrawerTab({
                 });
             }
 
-            // 2. Synthetic Upload Activity
             list.push({
                 id: `synth-upload-${file.id}`,
                 actionType: 'UPLOAD',
@@ -365,13 +381,28 @@ export default function FileActivityDrawerTab({
                 fileType: ext,
                 rawDate: new Date(file.createdAt || file.updatedAt || Date.now()).getTime(),
             });
+        } else if (folder && list.length === 0 && folder.createdAt) {
+            const isOwner = !!(currentUser?.email && folder.ownerEmail && currentUser.email.toLowerCase() === folder.ownerEmail.toLowerCase());
+            list.push({
+                id: `synth-folder-${folder.id}`,
+                actionType: 'UPLOAD',
+                actionText: isOwner ? 'Bạn đã tạo thư mục' : `${folder.ownerName || 'Người dùng'} đã tạo thư mục`,
+                formattedTime: formatGoogleDriveActivityTime(folder.createdAt),
+                groupKey: getActivityGroupKey(folder.createdAt),
+                actorName: folder.ownerName || 'Người dùng',
+                actorEmail: folder.ownerEmail,
+                isCurrentUser: isOwner,
+                fileName: folderName,
+                fileType: 'folder',
+                rawDate: new Date(folder.createdAt).getTime(),
+            });
         }
 
         // Sort descending by rawDate
         list.sort((a, b) => b.rawDate - a.rawDate);
 
         return list;
-    }, [file, effectiveLogs, currentUser]);
+    }, [file, folder, effectiveLogs, currentUser]);
 
     // Group items by groupKey preserving chronological order
     const groupedItems = useMemo(() => {
@@ -392,10 +423,10 @@ export default function FileActivityDrawerTab({
         }));
     }, [items]);
 
-    if (!file) {
+    if (!file && !folder) {
         return (
             <div className="py-12 text-center text-gray-400 dark:text-slate-500 text-xs">
-                Chọn một tệp để xem lịch sử hoạt động
+                Chọn một tệp hoặc thư mục để xem lịch sử hoạt động
             </div>
         );
     }
@@ -403,12 +434,12 @@ export default function FileActivityDrawerTab({
     if (groupedItems.length === 0) {
         return (
             <div className="py-12 text-center text-gray-400 dark:text-slate-500 text-xs">
-                Chưa có hoạt động nào được ghi nhận cho tệp này
+                Chưa có hoạt động nào được ghi nhận
             </div>
         );
     }
 
-    const fileConfig = getActivityFileConfig(file.fileType || file.name?.split('.').pop() || '');
+    const fileConfig = getActivityFileConfig(folder ? 'folder' : (file?.fileType || file?.name?.split('.').pop() || ''));
     const FileTypeIcon = fileConfig.icon;
 
     return (
@@ -458,7 +489,7 @@ export default function FileActivityDrawerTab({
                                                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[12px] text-gray-800 dark:text-slate-200 font-medium max-w-full shadow-2xs">
                                                     <HardDrive className="w-3.5 h-3.5 text-gray-500 shrink-0" />
                                                     <span className="truncate max-w-[200px]">
-                                                        {file.folderName || 'Drive của tôi'}
+                                                        {file?.folderName || 'Drive của tôi'}
                                                     </span>
                                                 </div>
 

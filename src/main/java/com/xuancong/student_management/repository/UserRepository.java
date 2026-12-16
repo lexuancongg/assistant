@@ -23,5 +23,8 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     List<User> findByDepartmentId(Long departmentId);
 
+    @EntityGraph(attributePaths = {"department"})
+    List<User> findByCompanyId(Long companyId);
+
     List<User> findByRole(UserRole role);
 }

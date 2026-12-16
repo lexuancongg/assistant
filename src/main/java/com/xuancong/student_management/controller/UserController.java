@@ -4,8 +4,10 @@ import com.xuancong.student_management.dto.user.ChangePasswordRequest;
 import com.xuancong.student_management.dto.user.UpdateProfileRequest;
 import com.xuancong.student_management.dto.user.UserCreateRequest;
 import com.xuancong.student_management.dto.user.UserResponse;
+import com.xuancong.student_management.dto.user.UserStatusUpdateRequest;
 import com.xuancong.student_management.security.CustomUserDetails;
 import com.xuancong.student_management.service.UserManagementService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -32,7 +34,7 @@ public class UserController {
 
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<UserResponse> create(@RequestBody UserCreateRequest request) {
+    public ResponseEntity<UserResponse> create(@Valid @RequestBody UserCreateRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(userManagementService.create(request));
     }
 
@@ -40,10 +42,14 @@ public class UserController {
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<UserResponse> updateStatus(
             @PathVariable Long id,
-            @RequestBody Map<String, String> body
+            @Valid @RequestBody UserStatusUpdateRequest request,
+            @AuthenticationPrincipal CustomUserDetails userDetails
     ) {
-        String status = body.getOrDefault("status", "ACTIVE");
-        return ResponseEntity.ok(userManagementService.updateStatus(id, status));
+        return ResponseEntity.ok(userManagementService.updateStatus(
+                id,
+                request.status(),
+                userDetails != null ? userDetails.getUser() : null
+        ));
     }
 
     @GetMapping("/profile")

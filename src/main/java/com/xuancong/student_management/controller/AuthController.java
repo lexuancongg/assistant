@@ -77,13 +77,7 @@ public class AuthController {
 
         user = userRepository.save(user);
 
-        String accessToken = jwtService.createAccessToken(user);
-        var refreshToken = refreshTokenService.createRefreshToken(user, jwtService.calculateRefreshTokenExpiry());
-
-        return ResponseEntity.status(HttpStatus.CREATED).body(
-                new AuthResponse(user.getId(), user.getName(), user.getEmail(),
-                        accessToken, refreshToken.getToken(),
-                        "ROLE_" + user.getRole().name()));
+        return ResponseEntity.status(HttpStatus.CREATED).body(issueAuthResponse(user));
     }
 
     @PostMapping("/login")
@@ -100,23 +94,17 @@ public class AuthController {
                             request.password()
                     )
             );
-            SecurityContextHolder.getContext().setAuthentication(authentication);
 
             User user = ((CustomUserDetails) authentication.getPrincipal()).getUser();
-
             if (user.getStatus() == UserStatus.LOCKED) {
+                SecurityContextHolder.clearContext();
                 return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
                         "message", "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên để được hỗ trợ."
                 ));
             }
 
-            String accessToken = jwtService.createAccessToken(user);
-            var refreshToken = refreshTokenService.createRefreshToken(user, jwtService.calculateRefreshTokenExpiry());
-
-            return ResponseEntity.ok(new AuthResponse(
-                    user.getId(), user.getName(), user.getEmail(),
-                    accessToken, refreshToken.getToken(),
-                    "ROLE_" + user.getRole().name()));
+            SecurityContextHolder.getContext().setAuthentication(authentication);
+            return ResponseEntity.ok(issueAuthResponse(user));
 
         } catch (AuthenticationException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
@@ -125,7 +113,28 @@ public class AuthController {
         }
     }
 
-    private static final org.springframework.web.client.RestTemplate GOOGLE_REST_TEMPLATE = new org.springframework.web.client.RestTemplate();
+    private AuthResponse issueAuthResponse(User user) {
+        String accessToken = jwtService.createAccessToken(user);
+        var refreshToken = refreshTokenService.createRefreshToken(user, jwtService.calculateRefreshTokenExpiry());
+        return new AuthResponse(
+                user.getId(),
+                user.getName(),
+                user.getEmail(),
+                accessToken,
+                refreshToken.getToken(),
+                "ROLE_" + user.getRole().name(),
+                user.getAvatarUrl()
+        );
+    }
+
+    private static final org.springframework.web.client.RestTemplate GOOGLE_REST_TEMPLATE = createGoogleRestTemplate();
+
+    private static org.springframework.web.client.RestTemplate createGoogleRestTemplate() {
+        var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(5000);
+        factory.setReadTimeout(8000);
+        return new org.springframework.web.client.RestTemplate(factory);
+    }
 
     @org.springframework.beans.factory.annotation.Value("${google.client-id:}")
     private String googleClientId;
@@ -141,6 +150,7 @@ public class AuthController {
         String email = null;
         String name = null;
         String avatarUrl = null;
+        Object emailVerified = null;
 
         if (idToken != null && !idToken.isBlank()) {
             try {
@@ -156,6 +166,7 @@ public class AuthController {
                     email = (String) googleUser.get("email");
                     name = (String) googleUser.get("name");
                     avatarUrl = (String) googleUser.get("picture");
+                    emailVerified = googleUser.get("email_verified");
                 }
             } catch (Exception e) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
@@ -178,6 +189,7 @@ public class AuthController {
                     email = (String) googleUser.get("email");
                     name = (String) googleUser.get("name");
                     avatarUrl = (String) googleUser.get("picture");
+                    emailVerified = googleUser.get("email_verified");
                 }
             } catch (Exception e) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
@@ -194,6 +206,11 @@ public class AuthController {
         if (email == null || email.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of(
                     "message", "Không tìm thấy thông tin email từ Google."
+            ));
+        }
+        if (emailVerified != null && !Boolean.parseBoolean(String.valueOf(emailVerified))) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                    "message", "Email Google chưa được xác minh."
             ));
         }
 
@@ -246,13 +263,7 @@ public class AuthController {
             ));
         }
 
-        String accessToken = jwtService.createAccessToken(user);
-        var refreshToken = refreshTokenService.createRefreshToken(user, jwtService.calculateRefreshTokenExpiry());
-
-        return ResponseEntity.ok(new AuthResponse(
-                user.getId(), user.getName(), user.getEmail(),
-                accessToken, refreshToken.getToken(),
-                "ROLE_" + user.getRole().name()));
+        return ResponseEntity.ok(issueAuthResponse(user));
     }
 
     @PostMapping("/logout")
@@ -289,7 +300,8 @@ public class AuthController {
         return ResponseEntity.ok(new AuthResponse(
                 user.getId(), user.getName(), user.getEmail(),
                 accessToken, newRefresh.getToken(),
-                "ROLE_" + user.getRole().name()));
+                "ROLE_" + user.getRole().name(),
+                user.getAvatarUrl()));
     }
 
     @GetMapping("/me")

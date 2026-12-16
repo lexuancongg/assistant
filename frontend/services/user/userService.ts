@@ -1,4 +1,5 @@
 import apiClient, { API_ROOT } from "@/utils/api/apiClientFixed";
+import { extractApiError } from "@/utils/api/errorHelper";
 
 export interface UserDto {
     id: number | string;
@@ -42,7 +43,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Không thể tải danh sách nhân viên");
     }
 
     public async createUser(data: UserCreateDto): Promise<UserDto> {
@@ -50,7 +51,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Tạo nhân viên thất bại");
     }
 
     public async updateStatus(id: number | string, status: string): Promise<UserDto> {
@@ -58,7 +59,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Cập nhật trạng thái thất bại");
     }
 
     public async getProfile(): Promise<UserDto> {
@@ -66,7 +67,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Không thể tải hồ sơ");
     }
 
     public async updateProfile(data: UpdateProfileDto): Promise<UserDto> {
@@ -74,7 +75,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Cập nhật hồ sơ thất bại");
     }
 
     public async uploadAvatar(file: File): Promise<{ avatarUrl: string }> {
@@ -84,7 +85,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        throw response;
+        throw await extractApiError(response, "Tải ảnh đại diện thất bại");
     }
 
     public async changePassword(data: ChangePasswordDto): Promise<{ message: string }> {
@@ -92,8 +93,7 @@ class UserService {
         if (response.ok) {
             return await response.json();
         }
-        const errJson = await response.json().catch(() => null);
-        throw new Error(errJson?.message || "Đổi mật khẩu thất bại");
+        throw await extractApiError(response, "Đổi mật khẩu thất bại");
     }
 }
 

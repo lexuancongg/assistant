@@ -83,6 +83,7 @@ import toast from 'react-hot-toast';
 import ShareModal from '@/components/files/permissions/ShareModal';
 import FolderActionMenu, { calculateFolderMenuPosition, FolderMenuData } from '@/components/files/FolderActionMenu';
 import FileContextMenu, { calculateMenuPosition, FileContextMenuData } from '@/components/files/FileContextMenu';
+import { recordFileOpened } from '@/utils/fileOpenedTracker';
 import VersionManagementModal from '@/components/files/VersionManagementModal';
 import OnlyOfficeEditorModal from '@/components/files/OnlyOfficeEditorModal';
 import UserAvatar from '@/components/common/UserAvatar';
@@ -204,7 +205,7 @@ function getAvatarColor(name?: string) {
 }
 
 function formatGoogleDriveDate(dateStr?: string): string {
-    if (!dateStr) return '16 thg 9';
+    if (!dateStr) return '—';
 
     const ddmmyyyyMatch = dateStr.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
     let date: Date;
@@ -219,7 +220,7 @@ function formatGoogleDriveDate(dateStr?: string): string {
         date = new Date(dateStr);
     }
 
-    if (isNaN(date.getTime())) return '16 thg 9';
+    if (isNaN(date.getTime())) return '—';
 
     const now = new Date();
     const isToday = date.toDateString() === now.toDateString();
@@ -240,7 +241,7 @@ function formatGoogleDriveDate(dateStr?: string): string {
 }
 
 function formatGoogleDriveDetailDate(dateStr?: string | number | null): string {
-    if (!dateStr) return '3 thg 10, 2026';
+    if (!dateStr) return '—';
     const str = String(dateStr).trim();
     const ddmmyyyyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
     if (ddmmyyyyMatch) {
@@ -276,8 +277,19 @@ function FilesContent() {
     const [showDetailsDrawer, setShowDetailsDrawer] = useState(false);
     const [detailActiveTab, setDetailActiveTab] = useState<'details' | 'activity'>('details');
     const [activeDetailFile, setActiveDetailFile] = useState<FileItemDto | null>(null);
+    const [activeDetailFolder, setActiveDetailFolder] = useState<any | null>(null);
     const [detailPermissions, setDetailPermissions] = useState<FilePermissionDto[]>([]);
+    const [folderDetailPermissions, setFolderDetailPermissions] = useState<any[]>([]);
     const [isLoadingDetailPermissions, setIsLoadingDetailPermissions] = useState(false);
+    const [isDeletingItem, setIsDeletingItem] = useState(false);
+    const [deleteModal, setDeleteModal] = useState<{
+        type: 'file' | 'files' | 'folder';
+        title: string;
+        message: string;
+        targetId?: string | number;
+        targetIds?: (string | number)[];
+        targetFolder?: any;
+    } | null>(null);
 
     // Row Action Menu (3-dot)
     const [activeRowMenuId, setActiveRowMenuId] = useState<string | number | null>(null);
@@ -391,6 +403,7 @@ function FilesContent() {
 
     // Open file in Google Docs Viewer or new tab
     const handleOpenInGoogleDocs = async (file: any) => {
+        recordFileOpened(file.id);
         try {
             const previewData = await fileManagementService.getPreviewUrl(file.id);
             const targetUrl = previewData?.url;
@@ -535,21 +548,28 @@ function FilesContent() {
     const toggleStar = async (fileId: string | number, e?: React.MouseEvent) => {
         if (e) e.stopPropagation();
         const idStr = fileId.toString();
-        setStarredIds((prev) => {
-            const isCurrentlyStarred = prev.includes(idStr);
-            const next = isCurrentlyStarred ? prev.filter((x) => x !== idStr) : [...prev, idStr];
-            try {
-                localStorage.setItem('starred_file_ids', JSON.stringify(next));
-            } catch (err) {}
-            toast.success(isCurrentlyStarred ? 'Đã bỏ đánh dấu sao' : 'Đã thêm vào mục có gắn dấu sao');
-            return next;
-        });
+        const prevStarred = starredIds;
+        const isCurrentlyStarred = prevStarred.includes(idStr);
+        const nextStarred = isCurrentlyStarred
+            ? prevStarred.filter((x) => x !== idStr)
+            : [...prevStarred, idStr];
 
-        // Persist to PostgreSQL database
+        setStarredIds(nextStarred);
+        try {
+            localStorage.setItem('starred_file_ids', JSON.stringify(nextStarred));
+        } catch (err) {}
+        toast.success(isCurrentlyStarred ? 'Đã bỏ đánh dấu sao' : 'Đã thêm vào mục có gắn dấu sao');
+
+        // Persist to PostgreSQL database; rollback on failure
         try {
             await fileManagementService.toggleStar(fileId);
         } catch (err) {
             console.warn('[toggleStar] Failed to persist star to DB:', err);
+            setStarredIds(prevStarred);
+            try {
+                localStorage.setItem('starred_file_ids', JSON.stringify(prevStarred));
+            } catch (e2) {}
+            toast.error('Không thể cập nhật dấu sao trên máy chủ');
         }
     };
 
@@ -674,20 +694,13 @@ function FilesContent() {
         }
     };
 
-    const handleDeleteFolder = async (folderId: string | number, folderName: string) => {
-        if (!confirm(`Bạn có chắc chắn muốn chuyển thư mục "${folderName}" vào thùng rác?`)) return;
-        
-        try {
-            await forderService.deleteFolder(folderId);
-            toast.success(`Đã chuyển thư mục "${folderName}" vào thùng rác thành công!`);
-            window.dispatchEvent(new CustomEvent('folder_tree_updated'));
-            await loadData(true);
-            if (selectedFolder === folderId.toString()) {
-                navigateToFolder('all', 'Drive của tôi');
-            }
-        } catch (err: any) {
-            toast.error(err?.message || 'Chuyển thư mục vào thùng rác thất bại');
-        } 
+    const handleDeleteFolder = (folderId: string | number, folderName: string) => {
+        setDeleteModal({
+            type: 'folder',
+            title: 'Chuyển vào thùng rác?',
+            message: `Thư mục "${folderName}" và các tệp bên trong sẽ được chuyển vào thùng rác.`,
+            targetFolder: { id: folderId, name: folderName },
+        });
     };
 
     // Close menus when clicking outside
@@ -757,22 +770,33 @@ function FilesContent() {
                 setFiles(activeFiles);
             }
 
+            const filesByFolderMap = new Map<string, any[]>();
+            for (const f of activeFiles) {
+                if (!f.folderId) continue;
+                const key = f.folderId.toString();
+                const list = filesByFolderMap.get(key);
+                const mappedFile = {
+                    id: f.id,
+                    name: f.name,
+                    type: 'file' as const,
+                    fileType: f.fileType,
+                    size: f.size,
+                    uploadedByName: f.uploadedByName,
+                    uploadedByEmail: f.uploadedByEmail,
+                    owner: f.owner,
+                };
+                if (list) {
+                    list.push(mappedFile);
+                } else {
+                    filesByFolderMap.set(key, [mappedFile]);
+                }
+            }
+
             const mapTree = (nodes: any[]): any[] => {
                 return (nodes || []).map((n) => {
                     const folderIdStr = n.id ? n.id.toString() : '';
                     const childFolders = mapTree(n.children || []);
-                    const childFiles = activeFiles
-                        .filter((f) => f.folderId && f.folderId.toString() === folderIdStr)
-                        .map((f) => ({
-                            id: f.id,
-                            name: f.name,
-                            type: 'file' as const,
-                            fileType: f.fileType,
-                            size: f.size,
-                            uploadedByName: f.uploadedByName,
-                            uploadedByEmail: f.uploadedByEmail,
-                            owner: f.owner,
-                        }));
+                    const childFiles = filesByFolderMap.get(folderIdStr) || [];
 
                     return {
                         ...n,
@@ -822,14 +846,16 @@ function FilesContent() {
         }
 
         apiClient
-            .get('http://localhost:8080/api/v1/auth/me')
+            .get(`${API_ROOT}/api/v1/auth/me`)
             .then((res) => res.json())
             .then((data) => {
                 if (data?.authenticated && data?.user) {
                     const verifiedUser = {
+                        id: data.user.id,
                         name: data.user.name,
                         email: data.user.email,
-                        role: data.user.role ? data.user.role.replace('ROLE_', '') : 'ADMIN',
+                        role: data.user.role ? data.user.role.replace('ROLE_', '') : 'USER',
+                        avatarUrl: data.user.avatarUrl || '',
                         department: data.user.departmentName ? { name: data.user.departmentName } : undefined,
                     };
                     setCurrentUser(verifiedUser);
@@ -841,9 +867,18 @@ function FilesContent() {
 
     const isAdmin =
         currentUser?.role?.toUpperCase() === 'ADMIN' ||
-        currentUser?.role?.toUpperCase() === 'ROLE_ADMIN' ||
-        currentUser?.email?.toLowerCase().includes('admin') ||
-        currentUser?.name?.toLowerCase().includes('admin');
+        currentUser?.role?.toUpperCase() === 'ROLE_ADMIN';
+
+    const isFileOwner = (file?: FileItemDto | null) => {
+        if (!file || !currentUser) return false;
+        if (currentUser.email && file.uploadedByEmail && currentUser.email.toLowerCase() === file.uploadedByEmail.toLowerCase()) {
+            return true;
+        }
+        if (currentUser.name && (file.uploadedByName?.toLowerCase() === currentUser.name.toLowerCase() || file.owner?.toLowerCase() === currentUser.name.toLowerCase())) {
+            return true;
+        }
+        return false;
+    };
 
     const breadcrumbs = useMemo(() => {
         if (selectedFolder === 'all') {
@@ -987,6 +1022,23 @@ function FilesContent() {
         collect(folderTree);
         return files.filter((f) => f.folderId && ids.includes(f.folderId.toString())).length;
     };
+
+    const folderPathMap = useMemo(() => {
+        const map = new Map<string, string>();
+        const traverse = (nodes: any[], trail: string[]) => {
+            for (const node of nodes) {
+                if (node.type === 'folder' && node.id != null) {
+                    const nextTrail = [...trail, node.name];
+                    map.set(node.id.toString(), nextTrail.join(' > '));
+                    if (node.children?.length) {
+                        traverse(node.children, nextTrail);
+                    }
+                }
+            }
+        };
+        traverse(folderTree, []);
+        return map;
+    }, [folderTree]);
 
     const filesInFolder = useMemo(() => {
         if (selectedFolder === 'all' || !activeFolderIds) {
@@ -1208,43 +1260,77 @@ function FilesContent() {
     const handleRowClick = (file: FileItemDto) => {
         setActiveDetailFile(file);
         // If details drawer is open, keep it open and synced
+        setActiveDetailFolder(null);
         setSelectedFileIds([file.id.toString()]);
     };
 
-    const handleDeleteFile = async (id: number | string) => {
-        if (!confirm('Bạn có chắc chắn muốn chuyển tài liệu này vào thùng rác?')) return;
-        setDeletingId(id);
-                try {
-            await fileManagementService.softDelete(id);
-            toast.success('Đã chuyển tài liệu vào thùng rác thành công');
-            setSelectedFileIds((prev) => prev.filter((selectedId) => selectedId !== id.toString()));
-            if (activeDetailFile?.id.toString() === id.toString()) {
-                setActiveDetailFile(null);
-            }
-            await loadData(true);
-        } catch (err: any) {
-            toast.error('Lỗi khi xóa file: ' + (err?.message || 'Thao tác không thành công'));
-        } finally {
-            setDeletingId(null);
-        }
+    const handleDeleteFile = (id: number | string) => {
+        const target = files.find((f) => String(f.id) === String(id));
+        setDeleteModal({
+            type: 'file',
+            title: 'Chuyển vào thùng rác?',
+            message: target
+                ? `Tệp "${target.name}" sẽ được chuyển vào thùng rác.`
+                : 'Tệp đã chọn sẽ được chuyển vào thùng rác.',
+            targetId: id,
+        });
     };
 
-    const handleBulkDelete = async () => {
+    const handleBulkDelete = () => {
         if (selectedFileIds.length === 0) return;
-        if (!confirm(`Bạn có chắc chắn muốn xóa ${selectedFileIds.length} tài liệu đã chọn vào thùng rác?`)) return;
+        setDeleteModal({
+            type: 'files',
+            title: 'Chuyển vào thùng rác?',
+            message: `${selectedFileIds.length} tệp đã chọn sẽ được chuyển vào thùng rác.`,
+            targetIds: [...selectedFileIds],
+        });
+    };
 
-        
+    const handleConfirmDelete = async () => {
+        if (!deleteModal) return;
+        setIsDeletingItem(true);
         try {
-            for (const id of selectedFileIds) {
+            if (deleteModal.type === 'folder' && deleteModal.targetFolder) {
+                const { id: folderId, name: folderName } = deleteModal.targetFolder;
+                await forderService.deleteFolder(folderId);
+                toast.success(`Đã chuyển thư mục "${folderName}" vào thùng rác!`);
+                if (activeDetailFolder?.id?.toString() === folderId.toString()) {
+                    setActiveDetailFolder(null);
+                    setShowDetailsDrawer(false);
+                }
+                window.dispatchEvent(new CustomEvent('folder_tree_updated'));
+                setDeleteModal(null);
+                await loadData(true);
+                if (selectedFolder === folderId.toString()) {
+                    navigateToFolder('all', 'Drive của tôi');
+                }
+            } else if (deleteModal.type === 'file' && deleteModal.targetId != null) {
+                const id = deleteModal.targetId;
+                setDeletingId(id);
                 await fileManagementService.softDelete(id);
+                toast.success('Đã chuyển tài liệu vào thùng rác!');
+                setSelectedFileIds((prev) => prev.filter((selectedId) => selectedId !== id.toString()));
+                if (activeDetailFile?.id.toString() === id.toString()) {
+                    setActiveDetailFile(null);
+                }
+                setDeleteModal(null);
+                await loadData(true);
+            } else if (deleteModal.type === 'files' && deleteModal.targetIds) {
+                for (const id of deleteModal.targetIds) {
+                    await fileManagementService.softDelete(id);
+                }
+                toast.success(`Đã chuyển ${deleteModal.targetIds.length} tài liệu vào thùng rác!`);
+                setSelectedFileIds([]);
+                setActiveDetailFile(null);
+                setDeleteModal(null);
+                await loadData(true);
             }
-            toast.success(`Đã xóa ${selectedFileIds.length} tài liệu thành công!`);
-            setSelectedFileIds([]);
-            setActiveDetailFile(null);
-            await loadData(true);
         } catch (err: any) {
-            toast.error('Lỗi khi xóa tài liệu: ' + (err?.message || 'Thao tác không thành công'));
-        } 
+            toast.error(err?.message || 'Chuyển vào thùng rác thất bại');
+        } finally {
+            setDeletingId(null);
+            setIsDeletingItem(false);
+        }
     };
 
     const handleDownloadFile = async (fileId: string | number, fileName: string) => {
@@ -1267,7 +1353,7 @@ function FilesContent() {
     };
 
     const handleCopyLink = (fileId: string | number) => {
-        const link = `${window.location.origin}/files/${fileId}`;
+        const link = `${window.location.origin}/files?fileId=${fileId}`;
         navigator.clipboard.writeText(link);
         toast.success('Đã sao chép liên kết tệp vào bộ nhớ tạm!');
     };
@@ -1385,22 +1471,35 @@ function FilesContent() {
         } 
     };
 
-    // Active detail target (either activeDetailFile or first selected file)
+    // Active detail target (either activeDetailFile or first selected file; null if viewing a folder)
     const effectiveDetailFile = useMemo(() => {
+        if (activeDetailFolder) return null;
         if (activeDetailFile) return activeDetailFile;
         if (selectedFileIds.length > 0) {
             return files.find((f) => f.id.toString() === selectedFileIds[0]) || null;
         }
         return null;
-    }, [activeDetailFile, selectedFileIds, files]);
+    }, [activeDetailFolder, activeDetailFile, selectedFileIds, files]);
 
-    // Fetch real file permissions from DB whenever detail file changes
+    // Fetch real file or folder permissions from DB whenever detail target changes
     useEffect(() => {
+        let isCancelled = false;
+        if (activeDetailFolder?.id) {
+            setDetailPermissions([]);
+            forderService.getFolderPermissions(activeDetailFolder.id)
+                .then((perms) => {
+                    if (!isCancelled) setFolderDetailPermissions(perms || []);
+                })
+                .catch(() => {
+                    if (!isCancelled) setFolderDetailPermissions([]);
+                });
+            return () => { isCancelled = true; };
+        }
+        setFolderDetailPermissions([]);
         if (!effectiveDetailFile?.id) {
             setDetailPermissions([]);
             return;
         }
-        let isCancelled = false;
         setIsLoadingDetailPermissions(true);
         fileManagementService.getFilePermissions(effectiveDetailFile.id)
             .then((perms) => {
@@ -1422,7 +1521,7 @@ function FilesContent() {
         return () => {
             isCancelled = true;
         };
-    }, [effectiveDetailFile?.id]);
+    }, [activeDetailFolder?.id, effectiveDetailFile?.id]);
 
 
 
@@ -1662,10 +1761,10 @@ function FilesContent() {
                                 <button
                                     type="button"
                                     onClick={() => setOpenFilterDropdown(openFilterDropdown === 'type' ? null : 'type')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] transition-all cursor-pointer select-none ${
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
                                         filterType !== 'all'
-                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 font-medium shadow-2xs'
-                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 font-normal'
+                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
                                     }`}
                                 >
                                     <span>
@@ -1698,7 +1797,7 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'type' && (
-                                    <div className="absolute top-full left-0 mt-1 w-56 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1.5 max-h-84 overflow-y-auto">
+                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 max-h-84 overflow-y-auto text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
                                             { key: 'all', label: 'Tất cả loại tệp', icon: <FileText className="w-4 h-4 text-gray-400" /> },
                                             { key: 'document', label: 'Documents (Docs)', icon: <FileText className="w-4 h-4 text-blue-500" /> },
@@ -1718,15 +1817,15 @@ function FilesContent() {
                                                     setFilterType(opt.key);
                                                     setOpenFilterDropdown(null);
                                                 }}
-                                                className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-left transition-colors cursor-pointer ${
+                                                className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                     filterType === opt.key
-                                                        ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 font-semibold'
-                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700/60'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                 }`}
                                             >
                                                 {opt.icon}
                                                 <span className="flex-1 truncate">{opt.label}</span>
-                                                {filterType === opt.key && <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />}
+                                                {filterType === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                             </button>
                                         ))}
                                     </div>
@@ -1738,10 +1837,10 @@ function FilesContent() {
                                 <button
                                     type="button"
                                     onClick={() => setOpenFilterDropdown(openFilterDropdown === 'people' ? null : 'people')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] transition-all cursor-pointer select-none ${
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
                                         filterPeople !== 'all'
-                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 font-medium shadow-2xs'
-                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 font-normal'
+                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
                                     }`}
                                 >
                                     <span>
@@ -1766,7 +1865,7 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'people' && (
-                                    <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1.5">
+                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
                                             { key: 'all' as const, label: 'Mọi người (Anyone)', icon: <Users className="w-4 h-4 text-gray-400" /> },
                                             { key: 'me' as const, label: 'Do tôi sở hữu (Owned by me)', icon: <User className="w-4 h-4 text-blue-500" /> },
@@ -1779,15 +1878,15 @@ function FilesContent() {
                                                     setFilterPeople(opt.key);
                                                     setOpenFilterDropdown(null);
                                                 }}
-                                                className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-left transition-colors cursor-pointer ${
+                                                className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                     filterPeople === opt.key
-                                                        ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 font-semibold'
-                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700/60'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                 }`}
                                             >
                                                 {opt.icon}
                                                 <span className="flex-1 truncate">{opt.label}</span>
-                                                {filterPeople === opt.key && <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />}
+                                                {filterPeople === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                             </button>
                                         ))}
                                     </div>
@@ -1799,10 +1898,10 @@ function FilesContent() {
                                 <button
                                     type="button"
                                     onClick={() => setOpenFilterDropdown(openFilterDropdown === 'modified' ? null : 'modified')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] transition-all cursor-pointer select-none ${
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
                                         filterModified !== 'all'
-                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 font-medium shadow-2xs'
-                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 font-normal'
+                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
                                     }`}
                                 >
                                     <span>
@@ -1829,7 +1928,7 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'modified' && (
-                                    <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1.5">
+                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
                                             { key: 'all' as const, label: 'Mọi lúc (Any time)', icon: <Clock className="w-4 h-4 text-gray-400" /> },
                                             { key: 'today' as const, label: 'Hôm nay (Today)', icon: <Calendar className="w-4 h-4 text-blue-500" /> },
@@ -1844,15 +1943,15 @@ function FilesContent() {
                                                     setFilterModified(opt.key);
                                                     setOpenFilterDropdown(null);
                                                 }}
-                                                className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-left transition-colors cursor-pointer ${
+                                                className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                     filterModified === opt.key
-                                                        ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 font-semibold'
-                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700/60'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                 }`}
                                             >
                                                 {opt.icon}
                                                 <span className="flex-1 truncate">{opt.label}</span>
-                                                {filterModified === opt.key && <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />}
+                                                {filterModified === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                             </button>
                                         ))}
                                     </div>
@@ -1864,10 +1963,10 @@ function FilesContent() {
                                 <button
                                     type="button"
                                     onClick={() => setOpenFilterDropdown(openFilterDropdown === 'source' ? null : 'source')}
-                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] transition-all cursor-pointer select-none ${
+                                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
                                         filterSource !== 'all' || filterStarredOnly
-                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 font-medium shadow-2xs'
-                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 font-normal'
+                                            ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                            : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
                                     }`}
                                 >
                                     <span>
@@ -1893,7 +1992,7 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'source' && (
-                                    <div className="absolute top-full left-0 mt-1 w-56 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1.5">
+                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
                                             { key: 'all' as const, label: 'All sources (Tất cả nguồn)', icon: <HardDrive className="w-4 h-4 text-gray-400" /> },
                                             { key: 'starred' as const, label: 'Starred (Có gắn dấu sao)', icon: <Star className="w-4 h-4 text-amber-500 fill-amber-400" /> },
@@ -1911,15 +2010,15 @@ function FilesContent() {
                                                         setFilterStarredOnly(opt.key === 'starred');
                                                         setOpenFilterDropdown(null);
                                                     }}
-                                                    className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-left transition-colors cursor-pointer ${
+                                                    className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                         isSelected
-                                                            ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 font-semibold'
-                                                            : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700/60'
+                                                            ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                            : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                     }`}
                                                 >
                                                     {opt.icon}
                                                     <span className="flex-1 truncate">{opt.label}</span>
-                                                    {isSelected && <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />}
+                                                    {isSelected && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                                 </button>
                                             );
                                         })}
@@ -1970,7 +2069,7 @@ function FilesContent() {
                                     onClick={() => {
                                         if (selectedFileIds.length === 1) {
                                             const f = files.find((x) => x.id.toString() === selectedFileIds[0]);
-                                            if (isAdmin) {
+                                            if (isAdmin || isFileOwner(f)) {
                                                 setShareTarget({
                                                     isOpen: true,
                                                     fileId: f?.id,
@@ -2297,6 +2396,7 @@ function FilesContent() {
                                                                         <UserAvatar
                                                                             name={folderOwnerDisplayName}
                                                                             email={subFolder.ownerEmail}
+                                                                            avatarUrl={(subFolder as any).ownerAvatarUrl}
                                                                             isCurrentUser={isFolderOwner}
                                                                             size="sm"
                                                                         />
@@ -2408,36 +2508,54 @@ function FilesContent() {
                                                             >
                                                                 <TypeIcon className="w-3.5 h-3.5" />
                                                             </div>
-                                                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        handleRowClick(file);
-                                                                        handleOpenInGoogleDocs(file);
-                                                                    }}
-                                                                    onDoubleClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        handleOpenInGoogleDocs(file);
-                                                                    }}
-                                                                    className="font-normal text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate max-w-[240px] sm:max-w-[340px] transition-colors hover:underline text-left cursor-pointer"
-                                                                    title={file.name}
-                                                                >
-                                                                    {file.name}
-                                                                </button>
-                                                                {file.tags && file.tags.length > 0 && (
-                                                                    <div className="flex items-center gap-1 shrink-0">
-                                                                        {file.tags.map((t) => (
-                                                                            <span
-                                                                                key={t}
-                                                                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${getTagColorClass(
-                                                                                    t
-                                                                                )}`}
-                                                                            >
-                                                                                #{t}
-                                                                            </span>
-                                                                        ))}
-                                                                    </div>
+                                                            <div className="flex flex-col min-w-0 flex-1">
+                                                                <div className="flex items-center gap-2 min-w-0">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            handleRowClick(file);
+                                                                            handleOpenInGoogleDocs(file);
+                                                                        }}
+                                                                        onDoubleClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            handleOpenInGoogleDocs(file);
+                                                                        }}
+                                                                        className="font-normal text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate max-w-[240px] sm:max-w-[340px] transition-colors hover:underline text-left cursor-pointer"
+                                                                        title={file.name}
+                                                                    >
+                                                                        {file.name}
+                                                                    </button>
+                                                                    {file.tags && file.tags.length > 0 && (
+                                                                        <div className="flex items-center gap-1 shrink-0">
+                                                                            {file.tags.map((t) => (
+                                                                                <span
+                                                                                    key={t}
+                                                                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${getTagColorClass(
+                                                                                        t
+                                                                                    )}`}
+                                                                                >
+                                                                                    #{t}
+                                                                                </span>
+                                                                            ))}
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                                {selectedFolder === 'all' && file.folderId && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            navigateToFolder(file.folderId!, file.folderName || 'Thư mục');
+                                                                        }}
+                                                                        className="inline-flex items-center gap-1 text-[11px] text-[#5f6368] dark:text-slate-400 hover:text-[#0B57D0] dark:hover:text-[#A8C7FA] truncate max-w-[320px] mt-0.5 text-left cursor-pointer"
+                                                                        title={folderPathMap.get(file.folderId.toString()) || file.folderName || ''}
+                                                                    >
+                                                                        <Folder className="w-3 h-3 shrink-0" />
+                                                                        <span className="truncate">
+                                                                            {folderPathMap.get(file.folderId.toString()) || file.folderName}
+                                                                        </span>
+                                                                    </button>
                                                                 )}
                                                             </div>
                                                         </div>
@@ -2488,7 +2606,7 @@ function FilesContent() {
                                                                     type="button"
                                                                     onClick={(e) => {
                                                                         e.stopPropagation();
-                                                                        if (isAdmin) {
+                                                                        if (isAdmin || isFileOwner(file)) {
                                                                             setShareTarget({
                                                                                 isOpen: true,
                                                                                 fileId: file.id,
@@ -2832,8 +2950,8 @@ function FilesContent() {
                                         <Folder className="w-3.5 h-3.5 fill-blue-600/30" />
                                     </div>
                                 )}
-                                <h3 className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate" title={effectiveDetailFile ? effectiveDetailFile.name : selectedFolderName}>
-                                    {effectiveDetailFile ? effectiveDetailFile.name : selectedFolderName}
+                                <h3 className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate" title={activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : selectedFolderName)}>
+                                    {activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : selectedFolderName)}
                                 </h3>
                             </div>
                             <button
@@ -2875,6 +2993,134 @@ function FilesContent() {
                         {/* Drawer Content - Scrollable independently without affecting page */}
                         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4 text-xs scrollbar-thin">
                             {detailActiveTab === 'details' ? (
+                                activeDetailFolder ? (
+                                    (() => {
+                                        const hasPersonalOwner = Boolean(activeDetailFolder.ownerId != null || activeDetailFolder.ownerName || activeDetailFolder.ownerEmail);
+                                        const isFolderOwner = Boolean(
+                                            hasPersonalOwner && (
+                                                ((currentUser as any)?.id && activeDetailFolder.ownerId != null && String(activeDetailFolder.ownerId) === String((currentUser as any).id)) ||
+                                                (currentUser?.email && activeDetailFolder.ownerEmail && currentUser.email.toLowerCase() === activeDetailFolder.ownerEmail.toLowerCase()) ||
+                                                (currentUser?.name && activeDetailFolder.ownerName && currentUser.name.toLowerCase() === activeDetailFolder.ownerName.toLowerCase())
+                                            )
+                                        );
+                                        const fOwnerName = !hasPersonalOwner
+                                            ? 'Trưởng bộ phận'
+                                            : isFolderOwner
+                                                ? 'tôi'
+                                                : (activeDetailFolder.ownerName || 'Chủ sở hữu');
+                                        const activeFolderPerms = folderDetailPermissions.filter((p) => p.level !== 'DENY');
+                                        const fSharedDepts = activeFolderPerms.filter((p) => p.subjectType === 'DEPARTMENT');
+                                        const fSharedUsers = activeFolderPerms.filter((p) => p.subjectType === 'USER');
+
+                                        return (
+                                            <>
+                                                <div
+                                                    onClick={() => navigateToFolder(activeDetailFolder.id, activeDetailFolder.name)}
+                                                    className="w-full h-28 rounded-xl border border-gray-200 dark:border-slate-800 bg-[#F0F4F9]/70 dark:bg-slate-800/40 flex flex-col items-center justify-center gap-1.5 text-blue-600 cursor-pointer hover:bg-[#e4ebf5] dark:hover:bg-slate-800 transition"
+                                                    title="Nhấp để mở thư mục"
+                                                >
+                                                    <Folder className="w-9 h-9 fill-blue-500/20" />
+                                                    <span className="font-normal text-[12.5px] text-gray-800 dark:text-slate-100 truncate max-w-[240px]">
+                                                        {activeDetailFolder.name}
+                                                    </span>
+                                                </div>
+
+                                                <div className="space-y-1.5 pt-0.5">
+                                                    <h4 className="text-[12.5px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                                                        Người có quyền truy cập
+                                                    </h4>
+                                                    <div className="flex items-center gap-1.5 pt-0.5 flex-wrap">
+                                                        {hasPersonalOwner && (
+                                                            <UserAvatar
+                                                                name={fOwnerName}
+                                                                email={activeDetailFolder.ownerEmail}
+                                                                avatarUrl={(activeDetailFolder as any).ownerAvatarUrl}
+                                                                isCurrentUser={isFolderOwner}
+                                                                size="md"
+                                                                title={`${fOwnerName} (Chủ sở hữu)`}
+                                                            />
+                                                        )}
+                                                        {fSharedDepts.map((d: any) => (
+                                                            <div
+                                                                key={`fdept-${d.id}-${d.subjectId}`}
+                                                                className="h-6 px-2 rounded-full bg-[#EDF2FA] dark:bg-blue-950/50 text-[#0B57D0] dark:text-blue-300 flex items-center gap-1 text-[11px] font-medium shrink-0 border border-blue-200/60 dark:border-blue-800/60"
+                                                                title={`Phòng ban: ${d.subjectName} (${d.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'})`}
+                                                            >
+                                                                <Building2 className="w-3 h-3 shrink-0" />
+                                                                <span className="truncate max-w-[80px]">{d.subjectName}</span>
+                                                            </div>
+                                                        ))}
+                                                        {fSharedUsers.map((u: any) => (
+                                                            <UserAvatar
+                                                                key={`fusr-${u.id}-${u.subjectId}`}
+                                                                name={u.subjectName || u.subjectDetail || 'User'}
+                                                                email={u.subjectDetail}
+                                                                avatarUrl={u.subjectAvatarUrl}
+                                                                isCurrentUser={Boolean(currentUser?.email && u.subjectDetail && currentUser.email.toLowerCase() === u.subjectDetail.toLowerCase())}
+                                                                size="md"
+                                                                title={`${u.subjectName || u.subjectDetail} (${u.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'})`}
+                                                            />
+                                                        ))}
+                                                    </div>
+                                                    <p className="text-[11.5px] text-[#444746] dark:text-[#C4C7C5] leading-normal pt-0.5">
+                                                        {!hasPersonalOwner
+                                                            ? (activeFolderPerms.length > 0
+                                                                ? `Thư mục bộ phận (mặc định Trưởng bộ phận quản lý). Đã chia sẻ với ${fSharedDepts.length ? `${fSharedDepts.length} phòng ban` : ''}${fSharedDepts.length && fSharedUsers.length ? ', ' : ''}${fSharedUsers.length ? `${fSharedUsers.length} người dùng` : ''}.`
+                                                                : 'Thư mục bộ phận (mặc định Trưởng bộ phận quản lý).')
+                                                            : (activeFolderPerms.length > 0
+                                                                ? `Do ${fOwnerName} sở hữu. Đã chia sẻ với ${fSharedDepts.length ? `${fSharedDepts.length} phòng ban` : ''}${fSharedDepts.length && fSharedUsers.length ? ', ' : ''}${fSharedUsers.length ? `${fSharedUsers.length} người dùng` : ''}.`
+                                                                : `Do ${fOwnerName} sở hữu.`)}
+                                                    </p>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setShareTarget({
+                                                                isOpen: true,
+                                                                folderId: activeDetailFolder.id,
+                                                                folderName: activeDetailFolder.name,
+                                                            });
+                                                        }}
+                                                        className="mt-1 inline-flex items-center justify-center px-3.5 py-1.5 rounded-full border border-[#747775]/60 dark:border-slate-600 text-[12px] font-medium text-[#0B57D0] dark:text-[#7CBBF3] hover:bg-[#0B57D0]/5 dark:hover:bg-blue-900/20 transition cursor-pointer"
+                                                    >
+                                                        Quản lý quyền truy cập
+                                                    </button>
+                                                </div>
+
+                                                <div className="border-t border-[#E0E2E0]/70 dark:border-slate-800 my-1" />
+
+                                                <div className="space-y-3">
+                                                    <h4 className="text-[12.5px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
+                                                        Thông tin chi tiết về thư mục
+                                                    </h4>
+                                                    <div>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Loại</p>
+                                                        <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">Thư mục</p>
+                                                    </div>
+                                                    <div>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Địa điểm</p>
+                                                        <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
+                                                            {selectedFolderName || 'Drive của tôi'}
+                                                        </p>
+                                                    </div>
+                                                    <div>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Chủ sở hữu</p>
+                                                        <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
+                                                            {fOwnerName}
+                                                        </p>
+                                                    </div>
+                                                    {activeDetailFolder.createdAt && (
+                                                        <div>
+                                                            <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Ngày tạo</p>
+                                                            <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
+                                                                {formatGoogleDriveDetailDate(activeDetailFolder.createdAt)}
+                                                            </p>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </>
+                                        );
+                                    })()
+                                ) : (
                                 <>
                                     {/* 1. Miniature Document Thumbnail Preview */}
                                     {effectiveDetailFile ? (
@@ -3000,6 +3246,7 @@ function FilesContent() {
                                                             key={`user-${u.id}-${u.subjectId}`}
                                                             name={u.subjectName}
                                                             email={u.subjectDetail}
+                                                            avatarUrl={u.subjectAvatarUrl}
                                                             size="md"
                                                             title={`${u.subjectName} (${u.level === 'EDITOR' ? 'Chỉnh sửa' : 'Xem'}${u.inherited ? ` - Kế thừa từ ${u.inheritedFromName || 'thư mục'}` : ''})`}
                                                         />
@@ -3116,8 +3363,13 @@ function FilesContent() {
                                                             }}
                                                             className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#747775]/40 bg-white dark:bg-slate-800 text-[11px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer"
                                                         >
-                                                            <Folder className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
-                                                            <span className="truncate max-w-[180px]">{effectiveDetailFile?.folderName || selectedFolderName || 'Drive của tôi'}</span>
+                                                            <Folder className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400 shrink-0" />
+                                                            <span className="truncate max-w-[220px]">
+                                                                {(effectiveDetailFile?.folderId && folderPathMap.get(effectiveDetailFile.folderId.toString())) ||
+                                                                    effectiveDetailFile?.folderName ||
+                                                                    selectedFolderName ||
+                                                                    'Drive của tôi'}
+                                                            </span>
                                                         </button>
                                                     </div>
 
@@ -3140,11 +3392,11 @@ function FilesContent() {
                                                         </div>
                                                     </div>
 
-                                                    {/* Đã mở */}
+                                                    {/* Ngày tạo */}
                                                     <div>
-                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Đã mở</p>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Ngày tạo</p>
                                                         <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
-                                                            {formatGoogleDriveDetailDate(effectiveDetailFile?.updatedAt)}
+                                                            {formatGoogleDriveDetailDate((effectiveDetailFile as any)?.createdAt || effectiveDetailFile?.updatedAt)}
                                                         </p>
                                                     </div>
 
@@ -3152,33 +3404,29 @@ function FilesContent() {
                                                     <div>
                                                         <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Người tạo</p>
                                                         <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
-                                                            {formatGoogleDriveDetailDate((effectiveDetailFile as any)?.createdAt || effectiveDetailFile?.updatedAt)}
+                                                            {isEffectiveOwner ? 'tôi' : (effectiveDetailFile?.uploadedByName || effectiveDetailFile?.owner || 'Người dùng')}
                                                         </p>
                                                     </div>
 
                                                     {/* Mô tả */}
                                                     <div className="pt-0.5 pb-2">
-                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium mb-1.5">Mô tả</p>
-                                                        <textarea
-                                                            rows={1}
-                                                            placeholder="Thêm phần mô tả"
-                                                            defaultValue={(effectiveDetailFile as any)?.description || ''}
-                                                            onInput={(e) => {
-                                                                const el = e.currentTarget;
-                                                                el.style.height = 'auto';
-                                                                el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-                                                            }}
-                                                            className="w-full min-h-[36px] max-h-[120px] px-3 py-2 text-[12px] leading-snug rounded-[4px] border border-[#747775]/50 dark:border-slate-600 bg-transparent text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] dark:placeholder:text-slate-400 hover:border-[#1F1F1F] dark:hover:border-slate-300 focus:border-[#0B57D0] dark:focus:border-blue-500 focus:ring-1 focus:ring-[#0B57D0] dark:focus:ring-blue-500 outline-none transition-colors resize-none overflow-y-auto"
-                                                        />
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium mb-1">Mô tả</p>
+                                                        <p className="text-[12px] leading-snug text-[#444746] dark:text-slate-300">
+                                                            {(effectiveDetailFile as any)?.description || 'Chưa có mô tả'}
+                                                        </p>
                                                     </div>
                                                 </div>
                                             </div>
                                         );
                                     })()}
                                 </>
+                                )
                             ) : (
                                 /* ── TAB HOẠT ĐỘNG (GOOGLE DRIVE STANDARD) ── */
-                                <FileActivityDrawerTab file={effectiveDetailFile} />
+                                <FileActivityDrawerTab
+                                    file={activeDetailFolder ? null : effectiveDetailFile}
+                                    folder={activeDetailFolder}
+                                />
                             )}
                         </div>
                     </div>
@@ -3196,6 +3444,16 @@ function FilesContent() {
                     fileName={shareTarget.fileName}
                     onSuccess={() => {
                         loadData();
+                        if (activeDetailFolder?.id) {
+                            forderService.getFolderPermissions(activeDetailFolder.id)
+                                .then((perms) => setFolderDetailPermissions(perms || []))
+                                .catch(() => {});
+                        }
+                        if (effectiveDetailFile?.id) {
+                            fileManagementService.getFilePermissions(effectiveDetailFile.id)
+                                .then((perms) => setDetailPermissions(perms || []))
+                                .catch(() => {});
+                        }
                     }}
                 />
             )}
@@ -3313,6 +3571,7 @@ function FilesContent() {
                 onClose={() => setEditingTagsFile(null)}
                 onSuccess={(updatedFile) => {
                     setFiles((prev) => prev.map((f) => (f.id === updatedFile.id ? updatedFile : f)));
+                    setActiveDetailFile((prev) => (prev?.id === updatedFile.id ? updatedFile : prev));
                     setEditingTagsFile(null);
                 }}
             />
@@ -3356,8 +3615,15 @@ function FilesContent() {
                         setSelectedFolderName(f.name);
                         setShowCreateFolder(true);
                     }}
-                    onDownload={(f) => {
-                        toast.success(`Đang chuẩn bị tải xuống thư mục "${f.name}"...`);
+                    onDownload={async (f) => {
+                        const toastId = `dl-folder-${f.id}`;
+                        toast.loading(`Đang nén và tải xuống thư mục "${f.name}"...`, { id: toastId });
+                        try {
+                            await forderService.downloadFolder(f.id, f.name);
+                            toast.success(`Đã tải xuống thư mục "${f.name}"`, { id: toastId });
+                        } catch (err: any) {
+                            toast.error(err?.message || 'Không thể tải xuống thư mục', { id: toastId });
+                        }
                     }}
                     onRename={(f) => {
                         setRenamingFolder({ id: f.id, name: f.name });
@@ -3376,7 +3642,10 @@ function FilesContent() {
                         toast(`Thư mục: ${f.name}`, { icon: '📁' });
                     }}
                     onFolderInfo={(f) => {
-                        toast(`Thông tin thư mục: ${f.name}`, { icon: 'ℹ️' });
+                        setActiveDetailFile(null);
+                        setActiveDetailFolder(f);
+                        setDetailActiveTab('details');
+                        setShowDetailsDrawer(true);
                     }}
                     onDelete={(f) => {
                         handleDeleteFolder(f.id, f.name);
@@ -3389,14 +3658,17 @@ function FilesContent() {
                 contextMenu={contextMenu}
                 onClose={() => setContextMenu(null)}
                 onOpenWithGoogleDocs={handleOpenInGoogleDocs}
-                onOpenWithOnlyOffice={(f) => setOnlyOfficeModalFile(f)}
+                onOpenWithOnlyOffice={(f) => {
+                    recordFileOpened(f.id);
+                    setOnlyOfficeModalFile(f);
+                }}
                 onDownload={(f) => handleDownloadFile(f.id, f.name)}
                 onRename={(f) => setRenamingFile(f)}
                 onCopy={handleCopyFile}
                 onAskGemini={(f) => router.push(`/ai?fileId=${f.id}&fileName=${encodeURIComponent(f.name)}`)}
                 onExtractData={(f) => setExtractModalFile(f)}
                 onShare={(f) => {
-                    if (isAdmin) {
+                    if (isAdmin || isFileOwner(f)) {
                         setShareTarget({ isOpen: true, fileId: f.id, fileName: f.name });
                     } else {
                         setShowRequestAccessModal(true);
@@ -3405,11 +3677,13 @@ function FilesContent() {
                 onToggleStar={(f, e) => toggleStar(f.id, e)}
                 isStarred={Boolean(contextMenu && starredIds.includes(contextMenu.file.id.toString()))}
                 onViewDetails={(f) => {
+                    setActiveDetailFolder(null);
                     setActiveDetailFile(f);
                     setDetailActiveTab('details');
                     setShowDetailsDrawer(true);
                 }}
                 onViewActivity={(f) => {
+                    setActiveDetailFolder(null);
                     setActiveDetailFile(f);
                     setDetailActiveTab('activity');
                     setShowDetailsDrawer(true);
@@ -3424,7 +3698,16 @@ function FilesContent() {
             <FolderActionMenu
                 menu={folderActionMenu}
                 onClose={() => setFolderActionMenu(null)}
-                onDownloadFolder={(f) => toast.success(`Đang chuẩn bị tải xuống thư mục "${f.name}"...`)}
+                onDownloadFolder={async (f) => {
+                    const toastId = `dl-folder-${f.id}`;
+                    toast.loading(`Đang nén và tải xuống thư mục "${f.name}"...`, { id: toastId });
+                    try {
+                        await forderService.downloadFolder(f.id, f.name);
+                        toast.success(`Đã tải xuống thư mục "${f.name}"`, { id: toastId });
+                    } catch (err: any) {
+                        toast.error(err?.message || 'Không thể tải xuống thư mục', { id: toastId });
+                    }
+                }}
                 onRenameFolder={(f) => setRenamingFolder({ id: f.id, name: f.name })}
                 onAskGemini={(f) => router.push(`/ai?folderId=${f.id}&folderName=${encodeURIComponent(f.name)}`)}
                 onShareFolder={(f) => {
@@ -3434,7 +3717,12 @@ function FilesContent() {
                         folderName: f.name,
                     });
                 }}
-                onFolderInfo={(f) => toast(`Thông tin thư mục: ${f.name}`, { icon: '📁' })}
+                onFolderInfo={(f) => {
+                    setActiveDetailFile(null);
+                    setActiveDetailFolder(f);
+                    setDetailActiveTab('details');
+                    setShowDetailsDrawer(true);
+                }}
                 onDeleteFolder={(f) => handleDeleteFolder(f.id, f.name)}
             />
 
@@ -3486,6 +3774,46 @@ function FilesContent() {
                         >
                             <X className="w-4 h-4" />
                         </button>
+                    </div>
+                </div>
+            )}
+
+            {/* CONFIRM DELETE MODAL (Google Drive style) */}
+            {deleteModal && (
+                <div
+                    className="fixed inset-0 bg-black/35 backdrop-blur-[1px] flex items-center justify-center z-[100] p-4 animate-in fade-in duration-150"
+                    onClick={() => !isDeletingItem && setDeleteModal(null)}
+                >
+                    <div
+                        className="bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_8px_30px_rgba(0,0,0,0.18)] w-full max-w-[400px] p-6 animate-in zoom-in-95 duration-150 text-[#1F1F1F] dark:text-[#E3E3E3]"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <h3 className="text-[20px] font-normal leading-snug text-[#1F1F1F] dark:text-[#E3E3E3]">
+                            {deleteModal.title}
+                        </h3>
+                        <p className="text-[14px] text-[#444746] dark:text-slate-300 mt-3 mb-6 leading-relaxed">
+                            {deleteModal.message}
+                        </p>
+
+                        <div className="flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setDeleteModal(null)}
+                                disabled={isDeletingItem}
+                                className="px-5 py-2 text-[14px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#0B57D0]/10 dark:hover:bg-blue-950/40 rounded-full transition cursor-pointer disabled:opacity-50"
+                            >
+                                Hủy
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmDelete}
+                                disabled={isDeletingItem}
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#D93025] hover:bg-[#B3261E] disabled:opacity-50 rounded-full transition cursor-pointer flex items-center gap-2"
+                            >
+                                {isDeletingItem && <RefreshCw className="w-4 h-4 animate-spin" />}
+                                <span>Chuyển vào thùng rác</span>
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}
