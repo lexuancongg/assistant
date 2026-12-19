@@ -14,6 +14,9 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.UUID;
 
@@ -29,6 +32,25 @@ public class S3FileService {
     private String bucketName;
 
     private final Region region = Region.AP_SOUTHEAST_1;
+    private final Path localStorageRoot = Paths.get("storage").toAbsolutePath().normalize();
+
+    private String saveLocally(String relativeKey, byte[] bytes) throws IOException {
+        Path target = localStorageRoot.resolve(relativeKey).normalize();
+        Files.createDirectories(target.getParent());
+        Files.write(target, bytes);
+        return target.toString();
+    }
+
+    private Path resolveLocalPath(String keyOrUrl) {
+        if (keyOrUrl == null || keyOrUrl.isBlank()) return null;
+        try {
+            Path p = Paths.get(keyOrUrl);
+            if (Files.exists(p) && Files.isRegularFile(p)) {
+                return p;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
 
     public String uploadFile(MultipartFile file) throws IOException {
 
@@ -43,60 +65,66 @@ public class S3FileService {
 
         String key = "docs/"
                 + UUID.randomUUID()
-                + "."
-                + extension;
+                + (extension.isEmpty() ? "" : "." + extension);
 
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucketName)
-                .key(key)
-                .contentType(file.getContentType())
-                .build();
+        byte[] bytes = file.getBytes();
+        try {
+            PutObjectRequest request = PutObjectRequest.builder()
+                    .bucket(bucketName)
+                    .key(key)
+                    .contentType(file.getContentType())
+                    .build();
 
-        s3Client.putObject(
-                request,
-                RequestBody.fromInputStream(
-                        file.getInputStream(),
-                        file.getSize()
-                )
-        );
+            s3Client.putObject(request, RequestBody.fromBytes(bytes));
 
-        String url = s3Client.utilities()
-                .getUrl(builder ->
-                        builder.bucket(bucketName)
-                                .key(key))
-                .toExternalForm();
-
-        return url;
+            return s3Client.utilities()
+                    .getUrl(builder ->
+                            builder.bucket(bucketName)
+                                    .key(key))
+                    .toExternalForm();
+        } catch (Exception s3Ex) {
+            log.warn("S3 upload failed ({}), falling back to local storage for {}", s3Ex.getMessage(), key);
+            return saveLocally(key, bytes);
+        }
     }
 
     public String uploadThumbnail(MultipartFile file) throws IOException {
         String key = "thumbnails/" + UUID.randomUUID() + ".jpg";
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucketName)
-                .key(key)
-                .contentType("image/jpeg")
-                .build();
+        byte[] bytes = file.getBytes();
+        try {
+            PutObjectRequest request = PutObjectRequest.builder()
+                    .bucket(bucketName)
+                    .key(key)
+                    .contentType("image/jpeg")
+                    .build();
 
-        s3Client.putObject(
-                request,
-                RequestBody.fromInputStream(file.getInputStream(), file.getSize())
-        );
-        return key;
+            s3Client.putObject(request, RequestBody.fromBytes(bytes));
+            return key;
+        } catch (Exception s3Ex) {
+            log.warn("S3 thumbnail upload failed ({}), falling back to local storage", s3Ex.getMessage());
+            return saveLocally(key, bytes);
+        }
     }
 
     public String uploadThumbnailBytes(byte[] bytes) {
         String key = "thumbnails/" + UUID.randomUUID() + ".jpg";
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucketName)
-                .key(key)
-                .contentType("image/jpeg")
-                .build();
+        try {
+            PutObjectRequest request = PutObjectRequest.builder()
+                    .bucket(bucketName)
+                    .key(key)
+                    .contentType("image/jpeg")
+                    .build();
 
-        s3Client.putObject(
-                request,
-                RequestBody.fromBytes(bytes)
-        );
-        return key;
+            s3Client.putObject(request, RequestBody.fromBytes(bytes));
+            return key;
+        } catch (Exception s3Ex) {
+            log.warn("S3 thumbnail bytes upload failed ({}), falling back to local storage", s3Ex.getMessage());
+            try {
+                return saveLocally(key, bytes);
+            } catch (IOException ioEx) {
+                throw new RuntimeException("Local thumbnail save failed", ioEx);
+            }
+        }
     }
 
     public software.amazon.awssdk.core.ResponseInputStream<software.amazon.awssdk.services.s3.model.GetObjectResponse> downloadFileInputStream(String keyOrUrl) {
@@ -119,6 +147,14 @@ public class S3FileService {
     public byte[] downloadFile(String keyOrUrl) {
         if (keyOrUrl == null || keyOrUrl.isBlank()) {
             throw new IllegalArgumentException("Key or URL cannot be empty");
+        }
+        Path localPath = resolveLocalPath(keyOrUrl);
+        if (localPath != null) {
+            try {
+                return Files.readAllBytes(localPath);
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to read local file: " + localPath, e);
+            }
         }
         String key = keyOrUrl;
         if (keyOrUrl.contains("docs/")) {
@@ -176,6 +212,13 @@ public class S3FileService {
         if (keyOrUrl == null || keyOrUrl.isBlank()) {
             return;
         }
+        Path localPath = resolveLocalPath(keyOrUrl);
+        if (localPath != null) {
+            try {
+                Files.deleteIfExists(localPath);
+            } catch (IOException ignored) {}
+            return;
+        }
         String key = keyOrUrl;
         if (keyOrUrl.contains("docs/")) {
             key = keyOrUrl.substring(keyOrUrl.indexOf("docs/"));
@@ -197,6 +240,16 @@ public class S3FileService {
     public String copyFile(String sourceKeyOrUrl, String newKey) {
         if (sourceKeyOrUrl == null || sourceKeyOrUrl.isBlank() || newKey == null || newKey.isBlank()) {
             return null;
+        }
+        Path localSource = resolveLocalPath(sourceKeyOrUrl);
+        if (localSource != null) {
+            try {
+                byte[] bytes = Files.readAllBytes(localSource);
+                return saveLocally(newKey, bytes);
+            } catch (IOException e) {
+                log.error("Failed to copy local file from {} to {}: {}", localSource, newKey, e.getMessage(), e);
+                throw new RuntimeException("Lỗi sao chép file cục bộ", e);
+            }
         }
         String sourceKey = sourceKeyOrUrl;
         if (sourceKeyOrUrl.contains("docs/")) {

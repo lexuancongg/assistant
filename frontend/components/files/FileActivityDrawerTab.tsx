@@ -489,7 +489,7 @@ export default function FileActivityDrawerTab({
                                                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[12px] text-gray-800 dark:text-slate-200 font-medium max-w-full shadow-2xs">
                                                     <HardDrive className="w-3.5 h-3.5 text-gray-500 shrink-0" />
                                                     <span className="truncate max-w-[200px]">
-                                                        {file?.folderName || 'Drive của tôi'}
+                                                        {file?.folderName || 'Kho dữ liệu'}
                                                     </span>
                                                 </div>
 

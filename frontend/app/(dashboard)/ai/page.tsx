@@ -723,7 +723,7 @@ function DriveAiContent() {
                         <ArrowLeft className="w-5 h-5" />
                     </button>
                     <div className="flex items-center gap-2">
-                        <span className="text-base font-semibold text-gray-800 dark:text-slate-100">
+                        <span className="text-[18px] font-normal text-[#1F1F1F] dark:text-slate-100">
                             Hỏi Gemini
                         </span>
                     </div>
@@ -751,9 +751,9 @@ function DriveAiContent() {
                         <button
                             type="button"
                             onClick={() => setActiveTab('sources')}
-                            className={`pb-2.5 font-medium transition relative cursor-pointer ${
+                            className={`pb-2.5 font-normal transition relative cursor-pointer ${
                                 activeTab === 'sources'
-                                    ? 'text-[#0b57d0] dark:text-blue-400 font-semibold'
+                                    ? 'text-[#0b57d0] dark:text-blue-400'
                                     : 'text-gray-500 hover:text-gray-800 dark:text-slate-400'
                             }`}
                         >
@@ -765,9 +765,9 @@ function DriveAiContent() {
                         <button
                             type="button"
                             onClick={() => setActiveTab('log')}
-                            className={`pb-2.5 font-medium transition relative cursor-pointer ${
+                            className={`pb-2.5 font-normal transition relative cursor-pointer ${
                                 activeTab === 'log'
-                                    ? 'text-[#0b57d0] dark:text-blue-400 font-semibold'
+                                    ? 'text-[#0b57d0] dark:text-blue-400'
                                     : 'text-gray-500 hover:text-gray-800 dark:text-slate-400'
                             }`}
                         >

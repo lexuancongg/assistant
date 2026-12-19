@@ -66,11 +66,11 @@ export default function DepartmentList({
     }, [departments, searchQuery]);
 
     return (
-        <div className="w-80 shrink-0 bg-white dark:bg-[#1E1F20] rounded-2xl border border-[#E0E0E0] dark:border-neutral-800 p-4 flex flex-col justify-between shadow-xs select-none">
+        <div className="w-72 shrink-0 pr-5 pt-4 border-r border-[#E0E2E0] dark:border-neutral-800 flex flex-col justify-between select-none">
             <div className="flex flex-col flex-1 min-h-0">
                 {/* Header */}
                 <div className="flex items-center justify-between mb-3 px-1">
-                    <h2 className="text-[14px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">Danh sách phòng ban</h2>
+                    <h2 className="text-[13.5px] font-normal text-[#444746] dark:text-[#E3E3E3]">Danh sách phòng ban</h2>
                     <button
                         onClick={onCreate}
                         aria-label="Tạo phòng ban"
@@ -156,7 +156,7 @@ export default function DepartmentList({
                         left: `${menuCoords.left}px`,
                     }}
                     onClick={(e) => e.stopPropagation()}
-                    className="w-44 bg-white dark:bg-[#282A2C] rounded-[8px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-[#E0E0E0] dark:border-neutral-700 py-1.5 z-[9999] animate-in fade-in duration-100"
+                    className="w-52 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-[9999] animate-in fade-in duration-100"
                 >
                     <button
                         type="button"
@@ -166,9 +166,9 @@ export default function DepartmentList({
                             setMenuCoords(null);
                             if (targetDept && onRename) onRename(targetDept);
                         }}
-                        className="w-full flex items-center gap-2 px-3.5 py-2 text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 transition cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-[13px] font-normal whitespace-nowrap text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 transition cursor-pointer"
                     >
-                        <Pencil className="w-4 h-4 text-[#747775]" />
+                        <Pencil className="w-4 h-4 text-[#747775] shrink-0" />
                         <span>Sửa tên phòng ban</span>
                     </button>
                     <div className="my-1 border-t border-[#F0F0F0] dark:border-neutral-800" />
@@ -180,9 +180,9 @@ export default function DepartmentList({
                             setMenuCoords(null);
                             if (targetDept && onDelete) onDelete(targetDept);
                         }}
-                        className="w-full flex items-center gap-2 px-3.5 py-2 text-[13px] text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 transition cursor-pointer"
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-[13px] font-normal whitespace-nowrap text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 transition cursor-pointer"
                     >
-                        <Trash2 className="w-4 h-4 text-[#D93025]" />
+                        <Trash2 className="w-4 h-4 text-[#D93025] shrink-0" />
                         <span>Xóa phòng ban</span>
                     </button>
                 </div>,

@@ -92,7 +92,7 @@ public class FolderService {
                 : folderRepository.existsByCompanyAndParentIsNullAndNameIgnoreCase(company, folderName);
 
         if (exists) {
-            String parentDesc = parent != null ? "\"" + parent.getName() + "\"" : "Drive của tôi";
+            String parentDesc = parent != null ? "\"" + parent.getName() + "\"" : "Kho dữ liệu";
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Thư mục \"" + folderName + "\" đã tồn tại trong " + parentDesc);
         }
 
@@ -130,7 +130,7 @@ public class FolderService {
                 : folderRepository.existsByCompanyAndParentIsNullAndNameIgnoreCaseAndIdNot(folder.getCompany(), trimmedName, folderId);
 
         if (exists) {
-            String parentDesc = folder.getParent() != null ? "\"" + folder.getParent().getName() + "\"" : "Drive của tôi";
+            String parentDesc = folder.getParent() != null ? "\"" + folder.getParent().getName() + "\"" : "Kho dữ liệu";
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Thư mục \"" + trimmedName + "\" đã tồn tại trong " + parentDesc);
         }
 
@@ -247,11 +247,11 @@ public class FolderService {
         Folder folder = folderRepository.findById(folderId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Thư mục không tồn tại"));
 
-        // Kiểm tra quyền: Admin, chủ sở hữu/người tạo, trưởng bộ phận quản lý, hoặc có quyền EDITOR trực tiếp/kế thừa
+        // Kiểm tra quyền: Admin, chủ sở hữu/người tạo, trưởng bộ phận quản lý, hoặc (với thư mục con) có quyền EDITOR
         if (currentUser == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
         }
-        if (!canModifyFolder(currentUser, folder)) {
+        if (!canDeleteFolder(currentUser, folder)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xóa thư mục này");
         }
 
@@ -349,6 +349,13 @@ public class FolderService {
             return folder;
         }
 
+        /*
+        // [STRICT TREE MODE - comment lại để ưu tiên hiển thị đường dẫn tới file được xem]
+        if (!isFolderAccessible(currentUser, folder)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền truy cập thư mục này");
+        }
+        */
+
         List<Folder> allFolders = folderRepository.findAll();
         Set<Long> visibleFolderIds = getVisibleFolderIds(currentUser, allFolders);
         if (!visibleFolderIds.contains(folder.getId())) {
@@ -361,6 +368,15 @@ public class FolderService {
     public Set<Long> getVisibleFolderIds(User user, List<Folder> allFolders) {
         Set<Long> visibleIds = new HashSet<>();
 
+        /*
+        // [STRICT TREE MODE - chỉ hiển thị khi có quyền từ gốc đi xuống, không kéo thư mục cha bị ẩn]
+        for (Folder f : allFolders) {
+            if (isFolderTreePathAccessible(user, f)) {
+                visibleIds.add(f.getId());
+            }
+        }
+        */
+
         // 1. Chỉ hiển thị các thư mục mà người dùng có quyền truy cập (trực tiếp hoặc kế thừa qua cây cha)
         for (Folder f : allFolders) {
             if (isFolderAccessible(user, f)) {
@@ -369,7 +385,7 @@ public class FolderService {
         }
 
         // 2. Nếu người dùng có quyền xem/chỉnh sửa một tệp ở bộ phận/thư mục khác,
-        // hiển thị đầy đủ đường dẫn thư mục cha -> con tới tệp đó trong Drive của tôi.
+        // hiển thị đầy đủ đường dẫn thư mục cha -> con tới tệp đó trong Kho dữ liệu.
         try {
             if (user != null && user.getRole() != UserRole.ADMIN) {
                 List<FileItem> activeFiles = fileItemRepository.findByDeletedAtIsNull();
@@ -384,6 +400,17 @@ public class FolderService {
         } catch (Exception ignored) {}
 
         return visibleIds;
+    }
+
+    private boolean isFolderTreePathAccessible(User user, Folder folder) {
+        Folder curr = folder;
+        while (curr != null) {
+            if (!isFolderAccessible(user, curr)) {
+                return false;
+            }
+            curr = curr.getParent();
+        }
+        return true;
     }
 
     private boolean isExplicitlySharedInShareModal(FileItem file, User user) {
@@ -462,11 +489,11 @@ public class FolderService {
         List<Folder> allFolders = folderRepository.findAll();
         List<Folder> candidates = allFolders.stream()
                 .filter(folder -> {
-                    // 1. Chủ sở hữu hiện tại (owner, fallback createdBy nếu owner == null) thuộc Drive của tôi
+                    // 1. Chủ sở hữu hiện tại (owner, fallback createdBy nếu owner == null) thuộc Kho dữ liệu
                     if (isFolderOwnerOrCreator(folder, userId)) {
                         return false;
                     }
-                    // 2. Bỏ qua thư mục thuộc phòng ban của chính user (vì đã nằm ở Drive của tôi)
+                    // 2. Bỏ qua thư mục thuộc phòng ban của chính user (vì đã nằm ở Kho dữ liệu)
                     if (deptId != null && isInsideDepartmentFolder(folder, deptId, deptName)) {
                         return false;
                     }
@@ -895,6 +922,27 @@ public class FolderService {
     /**
      * Kiểm tra quyền chỉnh sửa / đổi tên / xóa thư mục (nghiêm ngặt hơn canUploadToFolder: không cấp mặc định cho mọi thành viên defaultDepartment).
      */
+    /**
+     * Chỉ Admin, chủ sở hữu/người tạo, trưởng bộ phận của thư mục mặc định,
+     * hoặc (đối với thư mục con) người có quyền EDITOR mới được phép xóa thư mục.
+     * Nhân viên thường không thể xóa thư mục gốc của người khác/bộ phận.
+     */
+    @Transactional(readOnly = true)
+    public boolean canDeleteFolder(User user, Folder folder) {
+        if (user == null || folder == null) return false;
+        if (user.getRole() == UserRole.ADMIN) return true;
+        if (isFolderOwnerOrCreator(folder, user.getId())) return true;
+        if (folder.getDefaultDepartment() != null && user.getRole() == UserRole.MANAGER
+                && user.getDepartment() != null
+                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+            return true;
+        }
+        if (folder.getParent() != null) {
+            return canModifyFolder(user, folder);
+        }
+        return false;
+    }
+
     @Transactional(readOnly = true)
     public boolean canModifyFolder(User user, Folder folder) {
         if (user == null || folder == null) return false;

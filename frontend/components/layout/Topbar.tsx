@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import {
     Search,
     HelpCircle,
@@ -107,6 +107,7 @@ function SearchItemIcon({ kind, ext }: { kind: 'folder' | 'file'; ext: string })
 
 export default function Topbar({ breadcrumb = [] }: TopbarProps) {
     const router = useRouter();
+    const pathname = usePathname();
     const [searchQuery, setSearchQuery] = useState('');
     const [isOpen, setIsOpen] = useState(false);
     const [showAllResults, setShowAllResults] = useState(false);
@@ -162,7 +163,7 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
                             id: node.id,
                             name: node.name || 'Thư mục',
                             ext: 'folder',
-                            ownerName: isMe ? 'tôi' : oName,
+                            ownerName: isMe ? 'Tôi' : oName,
                             ownerEmail: oEmail,
                             isMe,
                             dateStr: dStr,
@@ -188,7 +189,7 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
                         id: f.id,
                         name: safeName,
                         ext,
-                        ownerName: isMe ? 'tôi' : oName,
+                        ownerName: isMe ? 'Tôi' : oName,
                         ownerEmail: f.uploadedByEmail,
                         isMe,
                         dateStr: dStr,
@@ -207,6 +208,11 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
     };
 
     useEffect(() => {
+        setIsOpen(false);
+        setOpenChip(null);
+    }, [pathname]);
+
+    useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
             if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
                 setIsOpen(false);
@@ -220,10 +226,10 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
                 inputRef.current?.blur();
             }
         };
-        document.addEventListener('mousedown', handleClickOutside);
+        document.addEventListener('click', handleClickOutside);
         document.addEventListener('keydown', handleKeyDown);
         return () => {
-            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('click', handleClickOutside);
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, []);
@@ -233,7 +239,7 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
         entries.forEach((e) => {
             if (e.ownerName) set.add(e.ownerName);
         });
-        return Array.from(set).sort((a, b) => (a === 'tôi' ? -1 : b === 'tôi' ? 1 : a.localeCompare(b)));
+        return Array.from(set).sort((a, b) => (a === 'Tôi' ? -1 : b === 'Tôi' ? 1 : a.localeCompare(b)));
     }, [entries]);
 
     const filteredEntries = useMemo(() => {
@@ -523,21 +529,11 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
                     {/* Help (?) */}
                     <button
                         type="button"
-                        onClick={() => toast('Trung tâm hỗ trợ Google Drive', { icon: 'ℹ️' })}
+                        onClick={() => toast('Trung tâm hỗ trợ Kho dữ liệu', { icon: 'ℹ️' })}
                         className="p-2 rounded-full text-[#444746] dark:text-slate-300 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                         title="Hỗ trợ"
                     >
                         <HelpCircle className="w-4.5 h-4.5 stroke-[1.8]" />
-                    </button>
-
-                    {/* Settings (⚙) */}
-                    <button
-                        type="button"
-                        onClick={() => router.push('/settings')}
-                        className="p-2 rounded-full text-[#444746] dark:text-slate-300 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                        title="Cài đặt"
-                    >
-                        <Settings className="w-4.5 h-4.5 stroke-[1.8]" />
                     </button>
 
                     {/* Gemini AI Multi-color Sparkle Star */}

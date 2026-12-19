@@ -148,7 +148,6 @@ export function FolderActionMenu({
                         <Edit3 className="w-4 h-4 text-gray-500" />
                         <span>Đổi tên</span>
                     </div>
-                    <span className="text-[10.5px] text-gray-400 font-mono tracking-tight">Ctrl+Alt+E</span>
                 </button>
             )}
 

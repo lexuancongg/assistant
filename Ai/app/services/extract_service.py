@@ -29,8 +29,8 @@ class ExtractService:
         if not text or not text.strip():
             raise Exception("Cannot extract text from document")
 
-        # 3. AI Extract (type + metadata + summary)
-        ai_result = self.openai_service.extract(text)
+        # 3. AI Extract (Structured Outputs + Multimodal Vision cho ảnh)
+        ai_result = self.openai_service.extract(text, file_path=request.filePath)
 
         # 4. Chunk text kèm Metadata hình ảnh (Visual Grounding Payload)
         chunk_items = self.chunk_service.chunk_with_metadata(text)

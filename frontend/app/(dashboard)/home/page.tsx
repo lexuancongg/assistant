@@ -745,7 +745,7 @@ export default function HomePage() {
 
             // Business rule: Any file NOT uploaded by me that I have access to is "Shared with me"
             const isSharedWithMe = !isMe;
-            const departmentOrFolder = file.folderName || file.ownerDepartmentName || 'Drive';
+            const departmentOrFolder = file.folderName || file.ownerDepartmentName || 'Kho dữ liệu';
 
             // Determine Reason Suggested (Chính xác theo thao tác thực tế)
             const openedTime = getFileLastOpened(file.id);
@@ -794,7 +794,7 @@ export default function HomePage() {
                 parentFolderName = folderIdToNameMap.get(file.folderId) || null;
             }
 
-            const location = (parentFolderName && parentFolderName.trim()) ? parentFolderName.trim() : 'Drive';
+            const location = (parentFolderName && parentFolderName.trim()) ? parentFolderName.trim() : 'Kho dữ liệu';
             const locationType: 'shared' | 'folder' = isSharedWithMe ? 'shared' : 'folder';
 
             return {
@@ -881,8 +881,8 @@ export default function HomePage() {
                         : !hasPersonalOwner
                             ? 'Thư mục bộ phận'
                             : isFolderOwner
-                                ? 'trong Drive của tôi'
-                                : 'trong Được chia sẻ với tôi',
+                                ? 'Kho dữ liệu'
+                                : 'Được chia sẻ',
                     _score: score,
                     _latestRawDate: activity?.latestRawDate ?? 0,
                     _fileCount: activity?.fileCount ?? 0,
@@ -1526,7 +1526,7 @@ export default function HomePage() {
                     {/* 1. Header: Title and Info Button */}
                     <div className="flex items-center justify-between pb-3 shrink-0">
                         <h1 className="text-[20px] font-normal text-[#1f1f1f] dark:text-slate-100 tracking-normal select-none">
-                            Chào mừng bạn đến với kho lưu trữ rikai
+                            Chào mừng bạn đến với kho lưu trữ Rikai
                         </h1>
                         <button
                             type="button"
@@ -1550,7 +1550,7 @@ export default function HomePage() {
                                     type="button"
                                     onClick={() => setSelectedFileIds([])}
                                     className="p-1 hover:bg-gray-200/80 dark:hover:bg-slate-700 rounded-full transition cursor-pointer text-gray-600 dark:text-slate-300"
-                                    title="Bỏ chọn (Esc)"
+                                    title="Bỏ chọn"
                                 >
                                     <X className="w-3.5 h-3.5 pointer-events-none" />
                                 </button>
@@ -1623,7 +1623,7 @@ export default function HomePage() {
                                             if (target) handleStartRename(target);
                                         }}
                                         className="p-1.5 hover:bg-gray-200/80 dark:hover:bg-slate-700 rounded-full transition cursor-pointer"
-                                        title="Đổi tên (Ctrl+Alt+E)"
+                                        title="Đổi tên"
                                     >
                                         <Edit3 className="w-3.5 h-3.5 pointer-events-none" />
                                     </button>
@@ -1905,7 +1905,7 @@ export default function HomePage() {
                                                                     className="flex items-center gap-1.5 truncate text-[11.5px]"
                                                                     title={file.location}
                                                                 >
-                                                                    {file.location === 'Drive' || file.location === 'Drive của tôi' ? (
+                                                                    {file.location === 'Drive' || file.location === 'Kho dữ liệu' ? (
                                                                         <div className="w-3.5 h-3.5 rounded border border-gray-400/80 dark:border-slate-500 flex items-center justify-center text-[7px] font-bold text-gray-600 dark:text-slate-300 shrink-0">
                                                                             ▲
                                                                         </div>
@@ -1951,7 +1951,7 @@ export default function HomePage() {
                                                                                 handleStartRename(file);
                                                                             }}
                                                                             className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 dark:hover:bg-slate-700 transition cursor-pointer"
-                                                                            title="Đổi tên (Ctrl+Alt+E)"
+                                                                            title="Đổi tên"
                                                                         >
                                                                             <Edit3 className="w-3.5 h-3.5" />
                                                                         </button>
@@ -2110,9 +2110,9 @@ export default function HomePage() {
                                 )}
                                 <h3
                                     className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate"
-                                    title={activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : 'Drive của tôi')}
+                                    title={activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : 'Kho dữ liệu')}
                                 >
-                                    {activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : 'Drive của tôi')}
+                                    {activeDetailFolder ? activeDetailFolder.name : (effectiveDetailFile ? effectiveDetailFile.name : 'Kho dữ liệu')}
                                 </h3>
                             </div>
                             <button
@@ -2259,7 +2259,7 @@ export default function HomePage() {
                                                     <div>
                                                         <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Địa điểm</p>
                                                         <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
-                                                            {activeDetailFolder.subtext || 'Drive của tôi'}
+                                                            {activeDetailFolder.subtext || 'Kho dữ liệu'}
                                                         </p>
                                                     </div>
                                                     <div>
@@ -2501,7 +2501,7 @@ export default function HomePage() {
                                                             }}
                                                             className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#747775]/40 bg-white dark:bg-slate-800 text-[11px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer"
                                                         >
-                                                            {effectiveDetailFile?.location === 'Drive' || effectiveDetailFile?.location === 'Drive của tôi' ? (
+                                                            {effectiveDetailFile?.location === 'Drive' || effectiveDetailFile?.location === 'Kho dữ liệu' ? (
                                                                 <div className="w-3.5 h-3.5 rounded border border-gray-400/80 dark:border-slate-500 flex items-center justify-center text-[7px] font-bold text-gray-600 dark:text-slate-300 shrink-0">
                                                                     ▲
                                                                 </div>
@@ -2680,13 +2680,12 @@ export default function HomePage() {
                                 ? 'opacity-40 text-gray-400 dark:text-gray-500 cursor-not-allowed select-none'
                                 : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer'
                         }`}
-                        title={selectedFileIds.length > 1 ? 'Không thể đổi tên cùng lúc nhiều tệp' : 'Đổi tên (Ctrl+Alt+E)'}
+                        title={selectedFileIds.length > 1 ? 'Không thể đổi tên cùng lúc nhiều tệp' : 'Đổi tên'}
                     >
                         <div className="flex items-center gap-2.5">
                             <Edit3 className="w-4 h-4 text-gray-500" />
                             <span>Đổi tên</span>
                         </div>
-                        <span className="text-[10.5px] text-gray-400 font-mono tracking-tight">Ctrl+Alt+E</span>
                     </button>
 
                     {/* 4. Tạo bản sao */}
@@ -2699,7 +2698,6 @@ export default function HomePage() {
                             <Copy className="w-4 h-4 text-gray-500" />
                             <span>Tạo bản sao</span>
                         </div>
-                        <span className="text-[10px] text-gray-400 font-mono tracking-tight">Ctrl+C rồi đến Ctrl+V</span>
                     </button>
 
                     <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
@@ -3063,7 +3061,7 @@ export default function HomePage() {
                                 type="button"
                                 onClick={handleConfirmDelete}
                                 disabled={isDeletingItem}
-                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#D93025] hover:bg-[#B3261E] disabled:opacity-50 rounded-full transition cursor-pointer flex items-center gap-2"
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-50 rounded-full transition cursor-pointer flex items-center gap-2"
                             >
                                 {isDeletingItem && <RefreshCw className="w-4 h-4 animate-spin" />}
                                 <span>Chuyển vào thùng rác</span>

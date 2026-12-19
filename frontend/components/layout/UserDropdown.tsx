@@ -154,20 +154,7 @@ export default function UserDropdown() {
                     {/* Divider */}
                     <div className="h-px bg-[#E0E2EC] dark:bg-slate-800 my-1" />
 
-                    {/* 1. Cài đặt */}
-                    <Link
-                        href="/settings"
-                        onClick={() => setIsOpen(false)}
-                        className="w-full flex items-center justify-between px-3.5 py-1.5 text-[13px] hover:bg-[#F0F4F9] dark:hover:bg-slate-800/80 transition-colors text-left cursor-pointer group"
-                    >
-                        <div className="flex items-center gap-3">
-                            <Settings className="w-[18px] h-[18px] text-[#444746] dark:text-slate-300 group-hover:text-[#1F1F1F] dark:group-hover:text-white shrink-0 stroke-[1.8]" />
-                            <span className="text-[#1F1F1F] dark:text-[#E3E3E3]">Cài đặt</span>
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-[#747775] dark:text-slate-400 group-hover:text-[#1F1F1F] dark:group-hover:text-white shrink-0" />
-                    </Link>
-
-                    {/* 2. Nhật ký */}
+                    {/* Nhật ký */}
                     <Link
                         href="/activity"
                         onClick={() => setIsOpen(false)}

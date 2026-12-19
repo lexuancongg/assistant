@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { History, X, Upload, Download } from 'lucide-react';
+import { X, Upload, Download, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import fileManagementService, { FileVersionDto } from '@/services/files/fileManagementService';
 import apiClient from '@/utils/api/apiClientFixed';
@@ -88,32 +88,26 @@ export function VersionManagementModal({
     };
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-            <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[85vh]">
-                <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-800 flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center text-blue-600 dark:text-blue-400">
-                            <History className="w-5 h-5" />
-                        </div>
-                        <div>
-                            <h2 className="text-base font-semibold text-gray-900 dark:text-slate-100">Quản lý phiên bản</h2>
-                            <p className="text-xs text-gray-500 dark:text-slate-400 truncate max-w-xs">{file.name}</p>
-                        </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 animate-in fade-in duration-150">
+            <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_4px_24px_rgba(0,0,0,0.16)] border border-[#E0E2E0] dark:border-neutral-800 w-full max-w-[460px] overflow-hidden flex flex-col max-h-[82vh]">
+                {/* Header */}
+                <div className="px-6 pt-5 pb-2 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                        <h2 className="text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">Quản lý phiên bản</h2>
+                        <p className="text-[13px] font-normal text-[#747775] dark:text-[#9AA0A6] truncate mt-0.5">{file.name}</p>
                     </div>
                     <button
+                        type="button"
                         onClick={onClose}
-                        className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                        className="p-1.5 rounded-full text-[#444746] dark:text-[#C4C7C5] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
                     >
                         <X className="w-4 h-4" />
                     </button>
                 </div>
 
-                <div className="p-6 overflow-y-auto flex-1 space-y-4">
-                    <div className="flex items-center justify-between bg-blue-50/50 dark:bg-blue-950/20 p-3.5 rounded-xl border border-blue-100 dark:border-blue-900/30">
-                        <div>
-                            <p className="text-xs font-medium text-gray-800 dark:text-slate-200">Tải lên phiên bản mới</p>
-                            <p className="text-[11px] text-gray-500 dark:text-slate-400">Thêm phiên bản mới mà vẫn giữ nguyên liên kết và phân quyền của tệp</p>
-                        </div>
+                {/* Body */}
+                <div className="px-6 py-3 overflow-y-auto flex-1 space-y-3">
+                    <div>
                         <input
                             type="file"
                             ref={fileInputRef}
@@ -125,63 +119,72 @@ export function VersionManagementModal({
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
                             disabled={uploading}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#0b57d0] hover:bg-[#0842a0] text-white text-xs font-medium flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer shrink-0"
+                            className="px-4 py-2 rounded-full border border-[#DADCE0] dark:border-neutral-700 hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 text-[#0B57D0] dark:text-[#A8C7FA] text-[13px] font-normal inline-flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>{uploading ? 'Đang tải...' : 'Tải lên'}</span>
+                            {uploading ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                                <Upload className="w-4 h-4" />
+                            )}
+                            <span>{uploading ? 'Đang tải lên...' : 'Tải lên phiên bản mới'}</span>
                         </button>
                     </div>
 
-                    <div>
-                        <h3 className="text-xs font-semibold text-gray-700 dark:text-slate-300 mb-2 uppercase tracking-wider">Lịch sử phiên bản</h3>
-                        {loading ? (
-                            <div className="py-8 text-center text-xs text-gray-400">Đang tải danh sách phiên bản...</div>
-                        ) : versions.length === 0 ? (
-                            <div className="py-8 text-center text-xs text-gray-400">Chưa có thông tin phiên bản</div>
-                        ) : (
-                            <div className="divide-y divide-gray-100 dark:divide-slate-800 border border-gray-100 dark:border-slate-800 rounded-xl overflow-hidden">
-                                {versions.map((v) => (
-                                    <div key={v.id} className="p-3.5 flex items-center justify-between hover:bg-gray-50/80 dark:hover:bg-slate-800/40 transition">
-                                        <div className="flex items-start gap-3">
-                                            <div className="w-7 h-7 rounded-lg bg-gray-100 dark:bg-slate-800 flex items-center justify-center text-gray-600 dark:text-slate-300 font-bold text-xs shrink-0 mt-0.5">
-                                                v{v.versionNo}
-                                            </div>
-                                            <div>
-                                                <div className="flex items-center gap-2">
-                                                    <span className="text-xs font-medium text-gray-800 dark:text-slate-200">
-                                                        Phiên bản {v.versionNo}
+                    {loading ? (
+                        <div className="py-10 text-center text-[13px] font-normal text-[#747775] dark:text-[#9AA0A6]">
+                            Đang tải danh sách phiên bản...
+                        </div>
+                    ) : versions.length === 0 ? (
+                        <div className="py-10 text-center text-[13px] font-normal text-[#747775] dark:text-[#9AA0A6]">
+                            Chưa có thông tin phiên bản
+                        </div>
+                    ) : (
+                        <div className="space-y-1">
+                            {versions.map((v) => (
+                                <div
+                                    key={v.id}
+                                    className="px-3 py-2.5 rounded-xl flex items-center justify-between gap-3 hover:bg-[#F8FAFD] dark:hover:bg-neutral-800/60 transition-colors"
+                                >
+                                    <div className="flex items-center gap-3 min-w-0">
+                                        <span className="px-2 py-0.5 rounded-md bg-[#F0F4F9] dark:bg-neutral-800 text-[#444746] dark:text-[#C4C7C5] text-[12px] font-normal shrink-0">
+                                            v{v.versionNo}
+                                        </span>
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">
+                                                    Phiên bản {v.versionNo}
+                                                </span>
+                                                {v.isCurrent && (
+                                                    <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-[#EDF2FA] dark:bg-slate-800 text-[#0B57D0] dark:text-[#A8C7FA]">
+                                                        Hiện tại
                                                     </span>
-                                                    {v.isCurrent && (
-                                                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-medium">
-                                                            Hiện tại
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
-                                                    {v.uploadedByName || v.uploadedByEmail || 'Người dùng'} • {v.sizeFormatted || `${v.sizeBytes} B`} • {v.createdAt ? new Date(v.createdAt).toLocaleString('vi-VN') : ''}
-                                                </p>
+                                                )}
                                             </div>
+                                            <p className="text-[12px] font-normal text-[#747775] dark:text-[#9AA0A6] truncate mt-0.5">
+                                                {v.uploadedByName || v.uploadedByEmail || 'Người dùng'} • {v.sizeFormatted || `${v.sizeBytes} B`} • {v.createdAt ? new Date(v.createdAt).toLocaleString('vi-VN') : ''}
+                                            </p>
                                         </div>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleDownloadVersion(v)}
-                                            className="p-1.5 rounded-lg text-gray-500 hover:text-gray-800 dark:hover:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700 transition cursor-pointer"
-                                            title="Tải xuống phiên bản này"
-                                        >
-                                            <Download className="w-4 h-4" />
-                                        </button>
                                     </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDownloadVersion(v)}
+                                        className="p-2 rounded-full text-[#444746] dark:text-[#C4C7C5] hover:bg-[#E9EEF6] dark:hover:bg-neutral-700 transition-colors cursor-pointer shrink-0"
+                                        title="Tải xuống phiên bản này"
+                                    >
+                                        <Download className="w-4 h-4" />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </div>
 
-                <div className="px-6 py-3 border-t border-gray-100 dark:border-slate-800 flex justify-end bg-gray-50/50 dark:bg-slate-800/20">
+                {/* Footer */}
+                <div className="px-6 py-4 flex justify-end">
                     <button
                         type="button"
                         onClick={onClose}
-                        className="px-4 py-2 rounded-xl text-xs font-medium text-gray-700 dark:text-slate-300 hover:bg-gray-200/60 dark:hover:bg-slate-700 transition cursor-pointer"
+                        className="px-5 py-2 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-[13px] font-normal transition-colors cursor-pointer"
                     >
                         Đóng
                     </button>

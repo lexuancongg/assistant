@@ -51,7 +51,7 @@ export default function DepartmentsPage() {
             const parsed = raw ? JSON.parse(raw) : null;
             if (!parsed || parsed.role !== 'ADMIN') {
                 setAuthorized(false);
-                toast.error('Bạn không có quyền truy cập trang Quản lý phòng ban');
+                toast.error('Bạn không có quyền truy cập trang Quản lý phòng ban', { id: 'dept-forbidden' });
                 router.replace('/home');
                 return;
             }
@@ -220,7 +220,7 @@ export default function DepartmentsPage() {
     }
 
     return (
-        <div className="px-6 pt-3 pb-6 relative h-full overflow-y-auto flex flex-col">
+        <div className="px-6 pt-3 pb-6 relative h-full overflow-y-auto flex flex-col bg-white dark:bg-[#1E1F20]">
 
             {/* Header chuẩn Google Drive */}
             <div className="flex items-center justify-between pb-3 shrink-0 select-none">
@@ -230,12 +230,12 @@ export default function DepartmentsPage() {
             </div>
 
             {loading && departments.length === 0 ? (
-                <div className="flex gap-5 items-start animate-pulse flex-1">
-                    <div className="w-80 h-[520px] bg-slate-200/60 dark:bg-neutral-800 rounded-2xl"></div>
-                    <div className="flex-1 h-[520px] bg-slate-200/60 dark:bg-neutral-800 rounded-2xl"></div>
+                <div className="flex gap-6 items-start animate-pulse flex-1 pt-2">
+                    <div className="w-72 h-[420px] bg-slate-100 dark:bg-neutral-800 rounded-2xl"></div>
+                    <div className="flex-1 h-[420px] bg-slate-100 dark:bg-neutral-800 rounded-2xl"></div>
                 </div>
             ) : (
-                <div className="flex gap-5 items-stretch flex-1 min-h-[520px]">
+                <div className="flex gap-0 items-stretch flex-1 min-h-[480px] border-t border-[#E0E2E0] dark:border-neutral-800">
                     <DepartmentList
                         departments={departments}
                         selectedId={selectedDept?.id ?? ''}

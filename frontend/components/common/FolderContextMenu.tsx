@@ -162,9 +162,6 @@ export default function FolderContextMenu({
                             <Edit3 className="w-[18px] h-[18px] text-[#444746] dark:text-slate-300 group-hover:text-[#1F1F1F] dark:group-hover:text-white shrink-0" />
                             <span>Đổi tên</span>
                         </div>
-                        <span className="text-[11px] text-[#747775] dark:text-slate-400 font-normal">
-                            Ctrl+Alt+E
-                        </span>
                     </button>
 
                     {/* Divider */}
@@ -238,7 +235,7 @@ export default function FolderContextMenu({
             >
                 <div className="flex items-center gap-3">
                     <Info className="w-[18px] h-[18px] text-[#444746] dark:text-slate-300 group-hover:text-[#1F1F1F] dark:group-hover:text-white shrink-0" />
-                    <span>{isRoot ? 'Thông tin về Drive của tôi' : 'Thông tin về thư mục'}</span>
+                    <span>{isRoot ? 'Thông tin về Kho dữ liệu' : 'Thông tin về thư mục'}</span>
                 </div>
                 {!isRoot && (
                     <ChevronRight className="w-3.5 h-3.5 text-[#747775] dark:text-slate-400 group-hover:text-[#1F1F1F] dark:group-hover:text-white shrink-0" />

@@ -17,12 +17,12 @@ function ModalShell({
     maxWidth?: string;
 }) {
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" onClick={onClose}>
-            <div className={`w-full ${maxWidth} bg-white rounded-xl shadow-lg`} onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100">
-                    <h3 className="text-base font-semibold text-gray-900">{title}</h3>
-                    <button onClick={onClose} className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors" aria-label="Đóng">
-                        <X className="w-4 h-4" strokeWidth={2} />
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 animate-in fade-in duration-150" onClick={onClose}>
+            <div className={`w-full ${maxWidth} bg-white dark:bg-[#1E1F20] rounded-3xl shadow-2xl border border-[#E0E2E0] dark:border-neutral-800 overflow-hidden`} onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between px-6 pt-5 pb-2">
+                    <h3 className="text-[20px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">{title}</h3>
+                    <button onClick={onClose} className="p-1.5 rounded-full hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 text-[#444746] dark:text-neutral-400 transition-colors cursor-pointer" aria-label="Đóng">
+                        <X className="w-4 h-4" strokeWidth={1.8} />
                     </button>
                 </div>
                 {children}
@@ -263,6 +263,8 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
         try {
             await onUpload(pendingFiles.map((f) => ({ file: f.file, tags: f.tags })));
             onClose();
+        } catch {
+            // Error toast handled by parent
         } finally {
             setUploading(false);
         }
@@ -271,8 +273,8 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
     const totalTagsCount = pendingFiles.reduce((acc, f) => acc + f.tags.length, 0);
 
     return (
-        <ModalShell title="Upload file" onClose={onClose} maxWidth="max-w-xl">
-            <div className="px-5 py-4 max-h-[82vh] overflow-y-auto">
+        <ModalShell title="Tải tệp lên" onClose={onClose} maxWidth="max-w-xl">
+            <div className="px-6 py-3 max-h-[75vh] overflow-y-auto">
                 {/* Khu vực kéo thả file */}
                 <label
                     onDragOver={(e) => {
@@ -285,19 +287,19 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
                         setIsDragging(false);
                         addFiles(e.dataTransfer.files);
                     }}
-                    className={`flex flex-col items-center justify-center gap-2 py-6 rounded-xl border-2 border-dashed transition-colors ${
+                    className={`flex flex-col items-center justify-center gap-1.5 py-7 rounded-2xl border border-dashed transition-colors ${
                         uploading
-                            ? 'opacity-50 cursor-not-allowed border-gray-200'
+                            ? 'opacity-50 cursor-not-allowed border-[#DADCE0]'
                             : isDragging
-                            ? 'border-blue-400 bg-blue-50/60 cursor-pointer'
-                            : 'border-gray-200 hover:bg-gray-50/80 cursor-pointer'
+                            ? 'border-[#0B57D0] bg-[#EDF2FA] cursor-pointer'
+                            : 'border-[#C4C7C5] bg-[#F8FAFD] hover:bg-[#F0F4F9] cursor-pointer'
                     }`}
                 >
-                    <UploadCloud className="w-7 h-7 text-gray-400" strokeWidth={1.5} />
-                    <p className="text-sm text-gray-600">
-                        Kéo thả file vào đây, hoặc <span className="text-blue-600 font-semibold">chọn file</span>
+                    <UploadCloud className="w-7 h-7 text-[#444746]" strokeWidth={1.5} />
+                    <p className="text-[13.5px] text-[#1F1F1F] font-normal">
+                        Kéo thả tệp vào đây, hoặc <span className="text-[#0B57D0]">chọn tệp</span>
                     </p>
-                    <p className="text-xs text-gray-400">Hỗ trợ PDF, Word, Excel, PowerPoint, hình ảnh...</p>
+                    <p className="text-[12px] text-[#747775]">Hỗ trợ PDF, Word, Excel, PowerPoint, hình ảnh...</p>
                     <input type="file" multiple disabled={uploading} className="hidden" onChange={(e) => addFiles(e.target.files)} />
                 </label>
 
@@ -305,36 +307,33 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
                 {pendingFiles.length > 0 && (
                     <div className="mt-4">
                         <div className="flex items-center justify-between mb-2">
-                            <span className="text-xs font-semibold text-gray-700">
-                                Danh sách file tải lên ({pendingFiles.length})
-                            </span>
-                            <span className="text-[11px] text-gray-400">
-                                Có thể gắn nhãn riêng cho từng file bên dưới
+                            <span className="text-[12.5px] font-normal text-[#444746]">
+                                Tệp đã chọn ({pendingFiles.length})
                             </span>
                         </div>
 
-                        <div className="flex flex-col gap-2.5 max-h-64 overflow-y-auto pr-1">
+                        <div className="flex flex-col gap-2 max-h-60 overflow-y-auto pr-1">
                             {pendingFiles.map((item) => (
                                 <div
                                     key={item.id}
-                                    className="p-3 rounded-xl bg-gray-50/90 border border-gray-200/80 hover:border-gray-300 transition-colors shadow-2xs"
+                                    className="p-3 rounded-2xl bg-[#F8FAFD] border border-[#E0E2E0] transition-colors"
                                 >
                                     {/* Hàng thông tin file */}
                                     <div className="flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-2.5 min-w-0">
-                                            <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 border border-blue-100">
-                                                <FileIcon className="w-4 h-4" strokeWidth={2} />
+                                            <div className="w-8 h-8 rounded-full bg-[#F0F4F9] text-[#444746] flex items-center justify-center shrink-0">
+                                                <FileIcon className="w-4 h-4" strokeWidth={1.8} />
                                             </div>
                                             <div className="min-w-0">
-                                                <p className="truncate text-xs font-semibold text-gray-800" title={item.file.name}>
+                                                <p className="truncate text-[13px] font-normal text-[#1F1F1F]" title={item.file.name}>
                                                     {item.file.name}
                                                 </p>
-                                                <div className="flex items-center gap-2 text-[11px] text-gray-400">
+                                                <div className="flex items-center gap-2 text-[11.5px] text-[#747775]">
                                                     <span>{formatFileSize(item.file.size)}</span>
                                                     {item.tags.length > 0 && (
                                                         <>
                                                             <span>•</span>
-                                                            <span className="text-blue-600 font-medium">{item.tags.length} nhãn</span>
+                                                            <span className="text-[#0B57D0]">{item.tags.length} nhãn</span>
                                                         </>
                                                     )}
                                                 </div>
@@ -344,32 +343,32 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
                                             type="button"
                                             onClick={() => removeFile(item.id)}
                                             disabled={uploading}
-                                            className="shrink-0 p-1.5 rounded-lg hover:bg-gray-200 text-gray-400 hover:text-rose-600 transition-colors disabled:opacity-50"
-                                            title="Xóa file này"
+                                            className="shrink-0 p-1.5 rounded-full hover:bg-[#E9EEF6] text-[#747775] hover:text-[#1F1F1F] transition-colors disabled:opacity-50 cursor-pointer"
+                                            title="Xóa tệp này"
                                         >
-                                            <X className="w-4 h-4" strokeWidth={2} />
+                                            <X className="w-4 h-4" strokeWidth={1.8} />
                                         </button>
                                     </div>
 
                                     {/* Hàng nhãn riêng của file này */}
-                                    <div className="mt-2.5 pt-2 border-t border-gray-200/60 flex flex-wrap items-center gap-1.5">
-                                        <span className="text-[11px] text-gray-500 font-medium flex items-center gap-1 shrink-0">
-                                            <Tag className="w-3 h-3 text-blue-500" />
+                                    <div className="mt-2.5 pt-2.5 border-t border-[#E0E2E0]/60 dark:border-neutral-800 flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[11.5px] text-[#747775] flex items-center gap-1 shrink-0 mr-0.5">
+                                            <Tag className="w-3 h-3" />
                                             Nhãn:
                                         </span>
 
                                         {item.tags.map((tag) => (
                                             <span
                                                 key={tag}
-                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border transition-all ${getTagColorClass(tag)}`}
+                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11.5px] font-normal bg-[#EDF2FA] dark:bg-slate-800 text-[#1F1F1F] dark:text-slate-200"
                                             >
-                                                #{tag}
+                                                {tag}
                                                 <button
                                                     type="button"
                                                     disabled={uploading}
                                                     onClick={() => handleRemoveTagFromFile(item.id, tag)}
-                                                    className="p-0.5 hover:bg-black/10 rounded-full transition-colors"
-                                                    title="Xóa nhãn khỏi file này"
+                                                    className="p-0.5 hover:bg-black/10 dark:hover:bg-white/10 rounded transition-colors cursor-pointer"
+                                                    title="Xóa nhãn"
                                                 >
                                                     <X className="w-2.5 h-2.5" />
                                                 </button>
@@ -380,8 +379,8 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
                                         <input
                                             type="text"
                                             disabled={uploading}
-                                            placeholder="+ Gõ nhãn (Enter)..."
-                                            className="px-2 py-0.5 text-[11px] border border-dashed border-gray-300 rounded-md focus:border-blue-500 focus:outline-none focus:bg-white bg-white/70 hover:border-gray-400 w-32 focus:w-44 transition-all disabled:opacity-50"
+                                            placeholder="+ Thêm nhãn"
+                                            className="px-2.5 py-0.5 text-[11.5px] border border-[#DADCE0] dark:border-neutral-700 rounded-md focus:border-[#0B57D0] focus:outline-none bg-white dark:bg-[#282A2C] text-[#1F1F1F] dark:text-[#E3E3E3] w-24 focus:w-32 transition-all disabled:opacity-50"
                                             onKeyDown={(e) => {
                                                 if (e.key === 'Enter') {
                                                     e.preventDefault();
@@ -402,31 +401,26 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
                 )}
 
                 {/* Khu vực gợi ý nhãn / Gắn nhanh cho tất cả */}
-                {pendingFiles.length > 0 && (
-                    <div className="mt-4 pt-3 border-t border-gray-100">
+                {pendingFiles.length > 0 && availableTags.length > 0 && (
+                    <div className="mt-3.5 pt-3 border-t border-[#E0E2E0]/70 dark:border-neutral-800">
                         <div className="flex items-center justify-between mb-2">
-                            <div className="flex items-center gap-1 text-xs font-semibold text-gray-700">
-                                <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                                <span>
-                                    {pendingFiles.length === 1
-                                        ? 'Gợi ý nhãn nhanh cho file:'
-                                        : 'Gắn nhanh nhãn chung cho tất cả file:'}
-                                </span>
-                            </div>
+                            <span className="text-[11.5px] font-normal text-[#747775]">
+                                {pendingFiles.length === 1 ? 'Gợi ý nhãn' : 'Gắn nhanh cho tất cả'}
+                            </span>
                             {totalTagsCount > 0 && (
                                 <button
                                     type="button"
                                     onClick={handleClearAllTags}
                                     disabled={uploading}
-                                    className="text-[11px] text-gray-400 hover:text-rose-600 transition-colors"
+                                    className="text-[11.5px] text-[#0B57D0] hover:underline transition-colors cursor-pointer"
                                 >
-                                    Xóa tất cả nhãn
+                                    Xóa tất cả
                                 </button>
                             )}
                         </div>
 
                         <div className="flex flex-wrap gap-1.5">
-                            {availableTags.slice(0, 15).map((sTag) => (
+                            {availableTags.slice(0, 6).map((sTag) => (
                                 <button
                                     key={sTag}
                                     type="button"
@@ -438,44 +432,39 @@ export function UploadFileModal({ parentFolderName, onClose, onUpload }: UploadF
                                             handleApplyTagToAll(sTag);
                                         }
                                     }}
-                                    className="text-[11px] px-2.5 py-1 rounded-lg bg-white text-gray-700 border border-gray-200 hover:border-blue-400 hover:bg-blue-50/50 hover:text-blue-600 transition-all shadow-2xs font-medium"
-                                    title={
-                                        pendingFiles.length === 1
-                                            ? `Gắn #${sTag} cho file này`
-                                            : `Gắn #${sTag} cho tất cả ${pendingFiles.length} file`
-                                    }
+                                    className="text-[11.5px] px-2.5 py-1 rounded-lg bg-[#F0F4F9] dark:bg-neutral-800 text-[#444746] dark:text-neutral-300 hover:bg-[#E1E7F0] dark:hover:bg-neutral-700 hover:text-[#1F1F1F] transition-colors font-normal cursor-pointer"
                                 >
-                                    + #{sTag}
+                                    {sTag}
                                 </button>
                             ))}
                         </div>
                     </div>
                 )}
 
-                <p className="mt-4 text-xs text-gray-400">
-                    File sẽ được tải lên thư mục <span className="text-gray-700 font-medium">{parentFolderName}</span>
+                <p className="mt-3 text-[12px] text-[#747775]">
+                    Vị trí lưu: <span className="text-[#1F1F1F]">{parentFolderName}</span>
                 </p>
             </div>
 
-            <div className="flex items-center justify-end gap-2 px-5 py-4 border-t border-gray-100 bg-gray-50/50">
+            <div className="flex items-center justify-end gap-2 px-6 py-4">
                 <button
+                    type="button"
                     onClick={onClose}
                     disabled={uploading}
-                    className="px-3.5 py-2 rounded-lg border border-gray-200 text-sm font-medium text-gray-700 hover:bg-white transition-colors disabled:opacity-50"
+                    className="px-4 py-2 rounded-full text-[13px] font-normal text-[#0B57D0] hover:bg-[#EDF2FA] transition-colors disabled:opacity-50 cursor-pointer"
                 >
                     Hủy
                 </button>
                 <button
+                    type="button"
                     onClick={handleSubmit}
                     disabled={pendingFiles.length === 0 || uploading}
-                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors shadow-xs"
+                    className="flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#0B57D0] text-[13px] font-normal text-white hover:bg-[#0842A0] disabled:opacity-50 transition-colors cursor-pointer"
                 >
                     {uploading && <Loader2 className="w-4 h-4 animate-spin" />}
                     {uploading
                         ? 'Đang tải lên...'
-                        : `Upload ${pendingFiles.length > 0 ? `${pendingFiles.length} file` : ''}${
-                              totalTagsCount > 0 ? ` (${totalTagsCount} nhãn)` : ''
-                          }`}
+                        : `Tải lên${pendingFiles.length > 0 ? ` (${pendingFiles.length})` : ''}`}
                 </button>
             </div>
         </ModalShell>

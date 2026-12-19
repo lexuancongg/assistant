@@ -79,45 +79,41 @@ export default function RagHeroBanner({
     const cleanName = userName ? userName.replace(/\s*\((Admin|User|Manager)\)/gi, '').trim() : '';
 
     return (
-        <div className="relative overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 shadow-xs p-5 sm:p-6 transition-colors duration-200">
-            {/* Background subtle gradient accents */}
-            <div className="absolute -right-20 -top-20 w-80 h-80 bg-blue-50/50 dark:bg-blue-950/20 rounded-full blur-3xl pointer-events-none" />
-            <div className="absolute right-60 -bottom-20 w-60 h-60 bg-indigo-50/50 dark:bg-indigo-950/20 rounded-full blur-2xl pointer-events-none" />
-
-            <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E0E2E0] dark:border-slate-800 p-5 transition-colors duration-200">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 {/* Left: Greeting and Status Badges */}
                 <div className="space-y-1.5 min-w-0">
                     {/* Main Greeting */}
-                    <h1 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-slate-100 tracking-tight">
+                    <h1 className="text-[20px] font-normal text-[#1F1F1F] dark:text-slate-100 tracking-normal">
                         Chào buổi sáng{cleanName ? `, ${cleanName}` : ''}
                     </h1>
 
                     {/* Status Badges */}
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         {qdrantStatus && (
-                            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${
+                            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-normal border ${
                                 qdrantStatus.toLowerCase().includes('offline') || qdrantStatus.toLowerCase().includes('lỗi') || qdrantStatus.toLowerCase().includes('timeout')
-                                    ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200/60 dark:border-red-800/60'
-                                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200/60 dark:border-emerald-800/60'
+                                    ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200/70 dark:border-red-800/60'
+                                    : 'bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 border-transparent'
                             }`}>
                                 <span className={`w-1.5 h-1.5 rounded-full ${
                                     qdrantStatus.toLowerCase().includes('offline') || qdrantStatus.toLowerCase().includes('lỗi') || qdrantStatus.toLowerCase().includes('timeout')
                                         ? 'bg-red-500'
-                                        : 'bg-emerald-500 animate-pulse'
+                                        : 'bg-emerald-600'
                                 }`}></span>
                                 {qdrantStatus.toUpperCase() === 'OPERATIONAL' ? 'Hệ thống AI: Sẵn sàng' : `Trạng thái AI: ${qdrantStatus}`}
                             </div>
                         )}
 
                         {deptDisplay && (
-                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/60 dark:border-blue-800/60">
-                                <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-normal bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300">
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
                                 {deptDisplay}
                             </div>
                         )}
 
                         {latencyMs != null && (
-                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200/60 dark:border-purple-800/60">
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-normal bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300">
                                 <Clock className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
                                 Phản hồi: {latencyMs}ms
                             </div>

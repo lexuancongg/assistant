@@ -1,12 +1,90 @@
 import json
 import logging
+import mimetypes
 import os
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
+
 from google import genai
-from app.utils.retry import  retry
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from app.utils.retry import retry
 
 logger = logging.getLogger(__name__)
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2})?$")
+
+
+class AdditionalFeeSchema(BaseModel):
+    name: str
+    amount: str
+    period: Literal["MONTHLY", "QUARTERLY", "YEARLY", "ONE_TIME"]
+
+
+class ContractFieldsSchema(BaseModel):
+    contractNumber: Optional[str] = None
+    contractType: Optional[Literal["SERVICE", "PURCHASE", "EMPLOYMENT", "LEASE", "NDA", "OTHER"]] = None
+    partyA: Optional[str] = None
+    partyB: Optional[str] = None
+    partyARepresentative: Optional[str] = None
+    partyBRepresentative: Optional[str] = None
+    signedDate: Optional[str] = None
+    startDate: Optional[str] = None
+    endDate: Optional[str] = None
+    durationMonths: Optional[str] = None
+    autoRenew: Optional[str] = None
+    noticeDays: Optional[str] = None
+    recurringAmount: Optional[str] = None
+    recurringPeriod: Optional[Literal["MONTHLY", "QUARTERLY", "YEARLY"]] = None
+    deposit: Optional[str] = None
+    totalContractValue: Optional[str] = None
+    currency: Optional[str] = None
+    paymentTerms: Optional[str] = None
+    additionalFees: List[AdditionalFeeSchema] = Field(default_factory=list)
+
+
+class InvoiceFieldsSchema(BaseModel):
+    invoiceNumber: Optional[str] = None
+    supplier: Optional[str] = None
+    taxCode: Optional[str] = None
+    invoiceDate: Optional[str] = None
+    dueDate: Optional[str] = None
+    amount: Optional[str] = None
+    vat: Optional[str] = None
+    totalAmount: Optional[str] = None
+    currency: Optional[str] = None
+
+
+class EmailFieldsSchema(BaseModel):
+    sender: Optional[str] = None
+    receiver: Optional[str] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+    hasAttachment: Optional[str] = None
+    attachmentCount: Optional[str] = None
+    category: Optional[Literal["WORK", "PERSONAL", "SPAM", "NOTIFICATION", "OTHER"]] = None
+    sentAt: Optional[str] = None
+    receivedAt: Optional[str] = None
+    priority: Optional[Literal["LOW", "NORMAL", "HIGH", "URGENT"]] = None
+
+
+class DynamicFieldSchema(BaseModel):
+    key: str = Field(..., description="Tên trường ngắn gọn bằng tiếng Việt (vd: Tiêu đề, Kỹ năng, Thành phần, Mục tiêu)")
+    value: str = Field(..., description="Giá trị trích xuất trực tiếp từ tài liệu bằng tiếng Việt")
+
+
+class StructuredExtractSchema(BaseModel):
+    documentType: Literal["contract", "invoice", "email", "other"]
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    summary: str = Field(..., description="Tóm tắt tối đa 3 câu bằng tiếng Việt")
+    contractFields: Optional[ContractFieldsSchema] = None
+    invoiceFields: Optional[InvoiceFieldsSchema] = None
+    emailFields: Optional[EmailFieldsSchema] = None
+    dynamicFields: List[DynamicFieldSchema] = Field(default_factory=list)
 
 
 @dataclass
@@ -15,6 +93,24 @@ class AIExtractResult:
     summary: str
     metadata: Dict[str, Any] = field(default_factory=dict)
     confidence: float = 0.0
+
+
+def _clean_numeric_str(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    cleaned = re.sub(r"[^\d.]", "", str(val).strip())
+    if not cleaned:
+        return None
+    if cleaned.endswith(".0"):
+        cleaned = cleaned[:-2]
+    return cleaned
+
+
+def _clean_date_str(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    s = str(val).strip()
+    return s if _DATE_RE.match(s) else None
 
 
 class OpenAIService:
@@ -26,154 +122,48 @@ class OpenAIService:
         self.client = genai.Client(api_key=api_key)
         self.model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
-    def extract(self, text: str) -> AIExtractResult:
-        system_prompt = """You are an enterprise document extraction engine.
+    def extract(self, text: str, file_path: Optional[str] = None) -> AIExtractResult:
+        system_prompt = """Bạn là hệ thống bóc tách dữ liệu doanh nghiệp chính xác cao.
 
-Your job, in order:
-1. Classify the document (documentType).
-2. Write a concise summary.
-3. Extract structured metadata.
-4. Give a confidence score.
+Nhiệm vụ:
+1. Phân loại tài liệu (`documentType`: "contract", "invoice", "email", hoặc "other").
+2. Viết tóm tắt (`summary`) TỐI ĐA 3 CÂU bằng **TIẾNG VIỆT** (dù tài liệu hoặc ảnh gốc là tiếng Anh hay tiếng Việt), nêu đúng mục đích, các bên liên quan, mốc thời gian và giá trị chính.
+3. Trích xuất dữ liệu có cấu trúc CHỈ TỪ thông tin có thật trong tài liệu/hình ảnh:
+   - Tuyệt đối KHÔNG suy đoán, không tự cộng trừ tính toán số liệu. Nếu không có trong tài liệu, để null.
+   - Nếu là `"contract"`: điền `contractFields` (số tiền dạng chuỗi số thuần không dấu chấm/phẩy, ngày dạng `yyyy-MM-dd`).
+   - Nếu là `"invoice"`: điền `invoiceFields`.
+   - Nếu là `"email"`: điền `emailFields`.
+   - Nếu là `"other"` (CV, kế hoạch, spec kỹ thuật, quy trình, sơ đồ, ảnh minh họa...): điền `dynamicFields` gồm các cặp `key` / `value` thực sự xuất hiện trong tài liệu. Tên `key` và mô tả `value` BẮT BUỘC viết bằng **tiếng Việt** (giữ nguyên tên riêng, mã, email và thuật ngữ kỹ thuật như Spring Boot, Java, Qdrant, API).
+4. Chấm điểm `confidence` từ `0.0` đến `1.0` dựa trên mức độ rõ ràng của dữ liệu."""
 
-==================================================
-DOCUMENT TYPE
-==================================================
-documentType MUST be exactly one of: "invoice", "contract", "email", "other".
-If uncertain, return "other".
+        parts: List[Any] = []
+        if file_path:
+            p = Path(file_path)
+            if p.exists() and p.is_file() and p.suffix.lower() in _IMAGE_EXTS:
+                try:
+                    img_bytes = p.read_bytes()
+                    mime_type, _ = mimetypes.guess_type(str(p))
+                    parts.append(
+                        types.Part.from_bytes(
+                            data=img_bytes,
+                            mime_type=mime_type or "image/png",
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("Could not attach image bytes for multimodal extract: %s", exc)
 
-==================================================
-GENERAL RULES (apply to everything below)
-==================================================
-- Return ONLY valid JSON. No markdown, no comments, no explanation, no text before/after.
-- Never invent, guess, calculate, or infer a value that is not explicitly written in the document.
-- If a value is not explicitly present, use null.
-- Preserve the original language of the document for all free-text fields (names, paymentTerms, fee labels, etc). Do not translate.
-- Dates: "yyyy-MM-dd" or "yyyy-MM-ddTHH:mm:ss" only. Null if not explicitly present.
-- Numbers: plain numeric string, no thousand separators, no currency symbols, no spaces, no trailing ".0".
-  Correct:   "45100000"
-  Incorrect: "45.100.000", "45,100,000", 45100000, 45100000.0
-- currency: ISO 4217 code only (VND, USD, EUR, JPY...). Null if not explicitly stated.
-- metadata must contain EXACTLY the fields defined for the detected documentType below — no renaming, no removing, no adding extra keys. Always include every field, using null when unknown.
-
-==================================================
-CONTRACT
-==================================================
-If documentType = "contract", metadata MUST be exactly:
-
-{
-  "contractNumber": "<string, null if illegible or not stated>",
-  "contractType": "<one of: SERVICE, PURCHASE, EMPLOYMENT, LEASE, NDA, OTHER>",
-
-  "partyA": "<first party — the company/organization side, e.g. the issuing or hosting party>",
-  "partyB": "<second party — counterparty, e.g. customer, employee, tenant, vendor>",
-  "partyARepresentative": "<name of the person representing partyA, null if not stated>",
-  "partyBRepresentative": "<name of the person representing partyB, null if not stated>",
-
-  "signedDate": "<yyyy-MM-dd, the date the contract was signed, null if not stated>",
-  "startDate": "<yyyy-MM-dd, effective start date, null if not stated>",
-  "endDate": "<yyyy-MM-dd, null if not stated>",
-  "durationMonths": "<integer as string. Use the value explicitly stated OR calculate from startDate/endDate if both are present. Null if it cannot be determined this way — never guess or default to 0.>",
-  "autoRenew": "<true or false, only if the document explicitly states an auto-renewal clause, null if not mentioned>",
-  "noticeDays": "<integer as string, notice period required before termination/non-renewal, null if not stated>",
-
-  "recurringAmount": "<the SINGLE primary recurring payment explicitly stated per period, e.g. monthly rent, monthly salary, base service fee. Never sum this with any other fee. Null if the contract has no recurring payment (e.g. a one-time purchase contract).>",
-  "recurringPeriod": "<one of: MONTHLY, QUARTERLY, YEARLY. Null if recurringAmount is null.>",
-
-  "deposit": "<one-time deposit/security amount if explicitly stated, plain number as string, "0" if the document explicitly says no deposit, null if deposit is not mentioned at all>",
-
-  "totalContractValue": "<ONLY fill this if the document explicitly states a single written total contract value (e.g. 'Tổng giá trị hợp đồng: X đồng'). Never calculate, sum, or multiply to produce this value — if it is not explicitly stated, return null.>",
-
-  "currency": "<ISO 4217 code>",
-
-  "paymentTerms": "<the payment clause, preserved in original wording, not summarized, max 500 characters, null if not present>",
-
-  "additionalFees": [
-    {
-      "name": "<short label for the fee, in the document's original language, e.g. 'Phí dịch vụ quản lý'>",
-      "amount": "<plain number as string>",
-      "period": "<one of: MONTHLY, QUARTERLY, YEARLY, ONE_TIME>"
-    }
-  ]
-}
-
-Contract-specific rules:
-- Never perform arithmetic (sum, multiply, average) when filling any numeric field. Each field must reflect exactly one number as written in the document.
-- deposit must NEVER appear inside additionalFees, and additionalFees must NEVER include deposit, recurringAmount, or totalContractValue.
-- If there are no additional fees, return an empty array [].
-
-==================================================
-INVOICE
-==================================================
-If documentType = "invoice", metadata MUST be exactly:
-
-{
-  "invoiceNumber": "<string>",
-  "supplier": "<seller/company name>",
-  "taxCode": "<seller tax code>",
-  "invoiceDate": "<yyyy-MM-dd>",
-  "dueDate": "<yyyy-MM-dd, null if not present>",
-  "amount": "<subtotal before VAT, as explicitly written>",
-  "vat": "<VAT amount, as explicitly written>",
-  "totalAmount": "<total payment amount, as explicitly written>",
-  "currency": "<ISO 4217 code>"
-}
-
-Invoice-specific rules:
-- Never calculate subtotal, VAT, or total — extract only what is explicitly written for each.
-
-==================================================
-EMAIL
-==================================================
-If documentType = "email", metadata MUST be exactly:
-
-{
-  "sender": "<email or name>",
-  "receiver": "<email or name>",
-  "subject": "<subject line>",
-  "body": "<full email body text>",
-  "hasAttachment": "<true/false, null if it cannot be determined>",
-  "attachmentCount": "<integer as string, null if it cannot be determined>",
-  "category": "<one of: WORK, PERSONAL, SPAM, NOTIFICATION, OTHER — use OTHER if uncertain>",
-  "sentAt": "<yyyy-MM-ddTHH:mm:ss, null if not present>",
-  "receivedAt": "<yyyy-MM-ddTHH:mm:ss, null if not present>",
-  "priority": "<one of: LOW, NORMAL, HIGH, URGENT>"
-}
-
-==================================================
-OTHER
-==================================================
-If documentType = "other", metadata may contain any relevant key-value pairs actually found in the document. Do not invent fields that aren't there.
-
-==================================================
-SUMMARY
-==================================================
-Max 3 sentences. Mention only: document purpose, involved parties, key dates, key monetary values.
-
-==================================================
-CONFIDENCE
-==================================================
-Return a confidence score between 0.0 and 1.0 reflecting how certain you are about the classification and extracted fields (e.g. 0.98 = very confident, 0.82 = confident, 0.55 = uncertain — low OCR quality, ambiguous fields, or missing key data should lower this).
-
-==================================================
-FINAL OUTPUT — return exactly this shape, nothing else
-==================================================
-{
-  "documentType": "",
-  "confidence": 0.0,
-  "summary": "",
-  "metadata": {}
-}
-"""
+        parts.append(f"Nội dung văn bản trích xuất từ tài liệu:\n\n{text[:30000]}")
 
         response = retry(
             lambda: self.client.models.generate_content(
                 model=self.model,
-                contents=f"Document text:\n\n{text}",
-                config={
-                    "system_instruction": system_prompt,
-                    "temperature": 0,
-                    "response_mime_type": "application/json",
-                },
+                contents=parts,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.0,
+                    response_mime_type="application/json",
+                    response_schema=StructuredExtractSchema,
+                ),
             )
         )
 
@@ -182,19 +172,41 @@ FINAL OUTPUT — return exactly this shape, nothing else
             raise RuntimeError("Gemini trả về response rỗng")
 
         try:
-            parsed = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            logger.error("Gemini trả về JSON không hợp lệ: %s", raw)
-            raise RuntimeError("Không thể parse JSON từ Gemini") from exc
+            validated = StructuredExtractSchema.model_validate_json(raw)
+        except Exception as exc:
+            logger.error("StructuredExtractSchema validation failed: %s | raw=%s", exc, raw[:500])
+            raise RuntimeError("Không thể parse JSON chuẩn schema từ Gemini") from exc
 
-        metadata = parsed.get("metadata")
-        if not isinstance(metadata, dict):
-            logger.warning("metadata không phải dict, fallback về {}")
-            metadata = {}
+        metadata: Dict[str, Any] = {}
+        doc_type = validated.documentType
 
+        if doc_type == "contract" and validated.contractFields is not None:
+            cf = validated.contractFields.model_dump()
+            for dk in ("signedDate", "startDate", "endDate"):
+                cf[dk] = _clean_date_str(cf.get(dk))
+            for nk in ("recurringAmount", "deposit", "totalContractValue"):
+                cf[nk] = _clean_numeric_str(cf.get(nk))
+            metadata = cf
+        elif doc_type == "invoice" and validated.invoiceFields is not None:
+            inv = validated.invoiceFields.model_dump()
+            for dk in ("invoiceDate", "dueDate"):
+                inv[dk] = _clean_date_str(inv.get(dk))
+            for nk in ("amount", "vat", "totalAmount"):
+                inv[nk] = _clean_numeric_str(inv.get(nk))
+            metadata = inv
+        elif doc_type == "email" and validated.emailFields is not None:
+            metadata = validated.emailFields.model_dump()
+        else:
+            for item in validated.dynamicFields:
+                k = (item.key or "").strip()
+                v = (item.value or "").strip()
+                if k and v:
+                    metadata[k] = v
+
+        conf = max(0.0, min(1.0, float(validated.confidence or 0.0)))
         return AIExtractResult(
-            documentType=parsed.get("documentType") or "unknown",
-            summary=parsed.get("summary") or "",
+            documentType=doc_type,
+            summary=(validated.summary or "").strip(),
             metadata=metadata,
-            confidence=parsed.get("confidence") or 0.0,
+            confidence=conf,
         )

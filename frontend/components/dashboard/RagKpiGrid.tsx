@@ -42,53 +42,49 @@ export default function RagKpiGrid({
         <div className="space-y-3.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
                 {/* Card 1: Tổng tài liệu */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between hover:border-blue-300 dark:hover:border-blue-700/60 transition-all group">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex flex-col justify-between transition-colors">
                     <div>
                         <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold tracking-wider text-gray-500 dark:text-slate-400 uppercase">
-                                TỔNG TÀI LIỆU
+                            <span className="text-[12px] font-medium text-[#444746] dark:text-slate-400">
+                                Tổng tài liệu
                             </span>
-                            <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-blue-600 dark:text-blue-400 group-hover:scale-110 transition-transform">
+                            <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300">
                                 <Folder className="w-4 h-4" />
                             </div>
                         </div>
-                        <div className="text-2xl font-extrabold text-gray-900 dark:text-slate-100 mt-2 font-mono">
+                        <div className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-2">
                             {totalFiles.toLocaleString()}
                         </div>
                     </div>
-                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80 text-[11px]">
-                        <div className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
-                            <TrendingUp className="w-3 h-3" />
-                            <span>Lưu trữ an toàn</span>
-                        </div>
-                        <span className="text-gray-400 dark:text-slate-500 mt-0.5 block">{totalFolders} thư mục lưu trữ</span>
+                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80 text-[11.5px]">
+                        <span className="text-[#747775] dark:text-slate-400 block">{totalFolders} thư mục lưu trữ</span>
                     </div>
                 </div>
 
                 {/* Card 2: Tài liệu sẵn sàng AI */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between hover:border-purple-300 dark:hover:border-purple-700/60 transition-all group">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex flex-col justify-between transition-colors">
                     <div>
                         <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold tracking-wider text-gray-500 dark:text-slate-400 uppercase">
-                                TÀI LIỆU SẴN SÀNG AI
+                            <span className="text-[12px] font-medium text-[#444746] dark:text-slate-400">
+                                Sẵn sàng AI
                             </span>
-                            <div className="w-8 h-8 rounded-lg bg-purple-50 dark:bg-purple-950/50 flex items-center justify-center text-purple-600 dark:text-purple-400 group-hover:scale-110 transition-transform">
+                            <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300">
                                 <Zap className="w-4 h-4" />
                             </div>
                         </div>
-                        <div className="text-2xl font-extrabold text-gray-900 dark:text-slate-100 mt-2 font-mono">
+                        <div className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-2">
                             {vectorIndexed.toLocaleString()}
                         </div>
                     </div>
                     <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80">
-                        <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-purple-600 dark:text-purple-400 font-medium">
-                                {vectorPercentage}% đã xử lý nội dung
+                        <div className="flex items-center justify-between text-[11.5px]">
+                            <span className="text-[#444746] dark:text-slate-400 font-normal">
+                                {vectorPercentage}% đã xử lý
                             </span>
                         </div>
-                        <div className="w-full bg-purple-100 dark:bg-purple-950/60 rounded-full h-1.5 mt-1.5 overflow-hidden">
+                        <div className="w-full bg-[#E9EEF6] dark:bg-slate-800 rounded-full h-1.5 mt-1.5 overflow-hidden">
                             <div
-                                className="bg-purple-600 h-full rounded-full transition-all duration-500"
+                                className="bg-[#0B57D0] h-full rounded-full transition-all duration-500"
                                 style={{ width: `${vectorPercentage}%` }}
                             />
                         </div>
@@ -96,90 +92,82 @@ export default function RagKpiGrid({
                 </div>
 
                 {/* Card 3: Lượt hỏi đáp hôm nay */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between hover:border-indigo-300 dark:hover:border-indigo-700/60 transition-all group">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex flex-col justify-between transition-colors">
                     <div>
                         <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold tracking-wider text-gray-500 dark:text-slate-400 uppercase">
-                                LƯỢT HỎI ĐÁP HÔM NAY
+                            <span className="text-[12px] font-medium text-[#444746] dark:text-slate-400">
+                                Hỏi đáp hôm nay
                             </span>
-                            <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform">
+                            <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300">
                                 <MessageSquare className="w-4 h-4" />
                             </div>
                         </div>
-                        <div className="text-2xl font-extrabold text-gray-900 dark:text-slate-100 mt-2 font-mono">
+                        <div className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-2">
                             {aiQueriesToday.toLocaleString()}
                         </div>
                     </div>
-                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80 text-[11px]">
+                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80 text-[11.5px]">
                         {queriesGrowthPercent !== null ? (
-                            <div className={`flex items-center gap-1 font-medium ${queriesGrowthPercent >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500 dark:text-red-400'}`}>
+                            <div className={`flex items-center gap-1 font-normal ${queriesGrowthPercent >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
                                 {queriesGrowthPercent >= 0
                                     ? <TrendingUp className="w-3 h-3" />
                                     : <TrendingDown className="w-3 h-3" />}
                                 <span>{queriesGrowthPercent >= 0 ? '+' : ''}{queriesGrowthPercent}% so hôm qua</span>
                             </div>
                         ) : (
-                            <div className="flex items-center gap-1 text-gray-400 dark:text-slate-500 font-medium">
-                                <span>Chưa có dữ liệu hôm qua</span>
-                            </div>
+                            <span className="text-[#747775] dark:text-slate-400">Chưa có dữ liệu hôm qua</span>
                         )}
                     </div>
                 </div>
 
                 {/* Card 4: Độ chính xác trích dẫn */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between hover:border-blue-300 dark:hover:border-blue-700/60 transition-all group">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex flex-col justify-between transition-colors">
                     <div>
                         <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold tracking-wider text-gray-500 dark:text-slate-400 uppercase">
-                                ĐỘ CHÍNH XÁC TRÍCH DẪN
+                            <span className="text-[12px] font-medium text-[#444746] dark:text-slate-400">
+                                Độ chính xác trích dẫn
                             </span>
-                            <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-blue-600 dark:text-blue-400 group-hover:scale-110 transition-transform">
+                            <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300">
                                 <ShieldCheck className="w-4 h-4" />
                             </div>
                         </div>
-                        <div className="text-2xl font-extrabold text-gray-900 dark:text-slate-100 mt-2 font-mono">
+                        <div className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-2">
                             {ragAccuracy !== null && ragAccuracy !== undefined ? `${ragAccuracy}%` : (
-                                <span className="text-base font-semibold text-gray-400 dark:text-slate-500 font-sans">Chưa có dữ liệu</span>
+                                <span className="text-[14px] font-normal text-[#747775] dark:text-slate-400">Chưa có dữ liệu</span>
                             )}
                         </div>
                     </div>
-                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80 text-[11px]">
-                        {ragAccuracy !== null && ragAccuracy !== undefined ? (
-                            <span className="text-blue-600 dark:text-blue-400 font-medium block">
-                                Trích xuất từ tài liệu chuẩn
-                            </span>
-                        ) : (
-                            <span className="text-gray-400 dark:text-slate-500 block">
-                                Cần câu hỏi để đánh giá
-                            </span>
-                        )}
+                    <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80 text-[11.5px]">
+                        <span className="text-[#747775] dark:text-slate-400 block">
+                            {ragAccuracy !== null && ragAccuracy !== undefined ? 'Trích xuất từ tài liệu' : 'Cần câu hỏi để đánh giá'}
+                        </span>
                     </div>
                 </div>
 
                 {/* Card 5: Dung lượng lưu trữ */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between hover:border-cyan-300 dark:hover:border-cyan-700/60 transition-all group">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex flex-col justify-between transition-colors">
                     <div>
                         <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-bold tracking-wider text-gray-500 dark:text-slate-400 uppercase">
-                                DUNG LƯỢNG LƯU TRỮ
+                            <span className="text-[12px] font-medium text-[#444746] dark:text-slate-400">
+                                Dung lượng lưu trữ
                             </span>
-                            <div className="w-8 h-8 rounded-lg bg-cyan-50 dark:bg-cyan-950/50 flex items-center justify-center text-cyan-600 dark:text-cyan-400 group-hover:scale-110 transition-transform">
+                            <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300">
                                 <HardDrive className="w-4 h-4" />
                             </div>
                         </div>
-                        <div className="text-2xl font-extrabold text-gray-900 dark:text-slate-100 mt-2 font-mono">
-                            {totalStorageText} <span className="text-xs font-normal text-gray-400">/ {totalStorageGb}GB</span>
+                        <div className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-2">
+                            {totalStorageText} <span className="text-[12px] font-normal text-[#747775]">/ {totalStorageGb} GB</span>
                         </div>
                     </div>
                     <div className="mt-3 pt-2.5 border-t border-gray-100 dark:border-slate-800/80">
-                        <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-cyan-700 dark:text-cyan-400 font-medium">
-                                {storagePercentage}% hạn mức đã dùng
+                        <div className="flex items-center justify-between text-[11.5px]">
+                            <span className="text-[#444746] dark:text-slate-400 font-normal">
+                                {storagePercentage}% đã dùng
                             </span>
                         </div>
-                        <div className="w-full bg-cyan-100 dark:bg-cyan-950/60 rounded-full h-1.5 mt-1.5 overflow-hidden">
+                        <div className="w-full bg-[#E9EEF6] dark:bg-slate-800 rounded-full h-1.5 mt-1.5 overflow-hidden">
                             <div
-                                className="bg-cyan-600 h-full rounded-full transition-all duration-500"
+                                className="bg-[#0B57D0] h-full rounded-full transition-all duration-500"
                                 style={{ width: `${storagePercentage}%` }}
                             />
                         </div>
@@ -187,34 +175,32 @@ export default function RagKpiGrid({
                 </div>
             </div>
 
-            {/* Enterprise Business & System Metrics (100% Real data from PostgreSQL) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-gradient-to-r from-blue-50/70 via-indigo-50/50 to-purple-50/70 dark:from-slate-900/80 dark:via-indigo-950/30 dark:to-slate-900/80 p-3 rounded-2xl border border-blue-100 dark:border-slate-800">
-                {/* 1. Enterprise Scale (Users & Departments) */}
-                <div className="flex items-center gap-3 bg-white/80 dark:bg-slate-800/80 backdrop-blur-xs px-3.5 py-2.5 rounded-xl border border-blue-100/80 dark:border-slate-700/60 shadow-2xs">
-                    <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+            {/* Enterprise Business & System Metrics */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="flex items-center gap-3 bg-white dark:bg-slate-900 px-4 py-3 rounded-2xl border border-[#E0E2E0] dark:border-slate-800">
+                    <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300 shrink-0">
                         <Users className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                        <div className="text-[10px] font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider truncate">
-                            Quy Mô Doanh Nghiệp
+                        <div className="text-[12px] font-normal text-[#747775] dark:text-slate-400 truncate">
+                            Quy mô doanh nghiệp
                         </div>
-                        <div className="text-base font-extrabold text-blue-600 dark:text-blue-400 font-mono">
-                            {totalUsers} <span className="text-[10px] font-medium text-gray-400 dark:text-slate-500 font-sans">nhân sự • {totalDepartments} phòng ban</span>
+                        <div className="text-[15px] font-medium text-[#1F1F1F] dark:text-slate-100">
+                            {totalUsers} nhân sự • {totalDepartments} phòng ban
                         </div>
                     </div>
                 </div>
 
-                {/* 2. Total Cumulative Inquiries */}
-                <div className="flex items-center gap-3 bg-white/80 dark:bg-slate-800/80 backdrop-blur-xs px-3.5 py-2.5 rounded-xl border border-blue-100/80 dark:border-slate-700/60 shadow-2xs">
-                    <div className="w-8 h-8 rounded-lg bg-purple-50 dark:bg-purple-950/50 flex items-center justify-center text-purple-600 dark:text-purple-400 shrink-0">
+                <div className="flex items-center gap-3 bg-white dark:bg-slate-900 px-4 py-3 rounded-2xl border border-[#E0E2E0] dark:border-slate-800">
+                    <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 flex items-center justify-center text-[#444746] dark:text-slate-300 shrink-0">
                         <Sparkles className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                        <div className="text-[10px] font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider truncate">
-                            Tổng Lượt Hỏi Đáp AI
+                        <div className="text-[12px] font-normal text-[#747775] dark:text-slate-400 truncate">
+                            Tổng lượt hỏi đáp AI
                         </div>
-                        <div className="text-base font-extrabold text-purple-600 dark:text-purple-400 font-mono">
-                            {totalAiQueries.toLocaleString()} <span className="text-[10px] font-medium text-gray-400 dark:text-slate-500 font-sans">lượt hỏi đáp</span>
+                        <div className="text-[15px] font-medium text-[#1F1F1F] dark:text-slate-100">
+                            {totalAiQueries.toLocaleString()} lượt hỏi đáp
                         </div>
                     </div>
                 </div>

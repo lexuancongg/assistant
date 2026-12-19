@@ -26,15 +26,15 @@ export default function RagFormatDonut({ totalFiles = 28, formatStats }: RagForm
 
 
     return (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-5 shadow-xs">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-5 h-full flex flex-col justify-between">
             <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
-                    Cơ cấu định dạng kho
+                <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-slate-100">
+                    Cơ cấu định dạng
                 </h3>
-                <PieIcon className="w-4 h-4 text-gray-400 dark:text-slate-500" />
+                <PieIcon className="w-4 h-4 text-[#747775] dark:text-slate-500" />
             </div>
 
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-4 my-auto">
                 {/* Donut Chart with Center Label */}
                 <div className="relative w-36 h-36 shrink-0">
                     {mounted ? (
@@ -56,34 +56,34 @@ export default function RagFormatDonut({ totalFiles = 28, formatStats }: RagForm
                             </PieChart>
                         </ResponsiveContainer>
                     ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-gray-50 dark:bg-slate-800 rounded-full text-xs text-gray-400">
+                        <div className="w-full h-full flex items-center justify-center bg-[#F0F4F9] dark:bg-slate-800 rounded-full text-xs text-[#747775]">
                             ...
                         </div>
                     )}
                     <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center">
-                        <span className="text-base font-extrabold text-gray-900 dark:text-slate-100 font-mono leading-tight">
+                        <span className="text-[18px] font-normal text-[#1F1F1F] dark:text-slate-100 leading-tight">
                             {totalFiles.toLocaleString()}
                         </span>
-                        <span className="text-[10px] font-semibold text-gray-400 dark:text-slate-500 uppercase tracking-tight">
-                            TỆP TIN
+                        <span className="text-[10.5px] font-normal text-[#747775] dark:text-slate-400">
+                            tệp
                         </span>
                     </div>
                 </div>
 
                 {/* Legend breakdown */}
-                <div className="flex-1 flex flex-col gap-2 text-xs">
+                <div className="flex-1 flex flex-col gap-2 text-[12px]">
                     {data.map((entry) => (
-                        <div key={entry.label} className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
+                        <div key={entry.label} className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
                                 <span
                                     className="w-2.5 h-2.5 rounded-full shrink-0"
                                     style={{ backgroundColor: entry.color }}
                                 />
-                                <span className="text-gray-600 dark:text-slate-300 font-medium truncate">
+                                <span className="text-[#444746] dark:text-slate-300 font-normal truncate">
                                     {entry.label}
                                 </span>
                             </div>
-                            <span className="font-mono font-semibold text-gray-900 dark:text-slate-100">
+                            <span className="font-normal text-[#1F1F1F] dark:text-slate-100 tabular-nums shrink-0">
                                 {entry.percentage}%
                             </span>
                         </div>

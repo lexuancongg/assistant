@@ -567,7 +567,7 @@ function AccessRequestsContent() {
                         <div className="p-4 space-y-4 text-[13px]">
                             {/* Mục được yêu cầu */}
                             <div>
-                                <span className="text-[11.5px] font-medium text-[#747775] uppercase tracking-wider">
+                                <span className="text-[11.5px] font-normal text-[#747775]">
                                     Tài liệu
                                 </span>
                                 <p className="mt-1 font-medium text-[#1F1F1F] dark:text-[#E3E3E3] break-words">
@@ -577,7 +577,7 @@ function AccessRequestsContent() {
 
                             {/* Người gửi */}
                             <div>
-                                <span className="text-[11.5px] font-medium text-[#747775] uppercase tracking-wider">
+                                <span className="text-[11.5px] font-normal text-[#747775]">
                                     Người gửi
                                 </span>
                                 <p className="mt-1 font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
@@ -590,7 +590,7 @@ function AccessRequestsContent() {
 
                             {/* Quyền xin */}
                             <div>
-                                <span className="text-[11.5px] font-medium text-[#747775] uppercase tracking-wider">
+                                <span className="text-[11.5px] font-normal text-[#747775]">
                                     Quyền xin
                                 </span>
                                 <p className="mt-1 text-[#1F1F1F] dark:text-[#E3E3E3]">
@@ -601,7 +601,7 @@ function AccessRequestsContent() {
                             {/* Lời nhắn */}
                             {selectedRequest.reason && (
                                 <div>
-                                    <span className="text-[11.5px] font-medium text-[#747775] uppercase tracking-wider">
+                                    <span className="text-[11.5px] font-normal text-[#747775]">
                                         Lời nhắn
                                     </span>
                                     <p className="mt-1 text-[#444746] dark:text-neutral-300 bg-[#F0F4F9] dark:bg-neutral-800 p-2.5 rounded-[8px] leading-relaxed">
@@ -612,7 +612,7 @@ function AccessRequestsContent() {
 
                             {/* Thời gian */}
                             <div>
-                                <span className="text-[11.5px] font-medium text-[#747775] uppercase tracking-wider">
+                                <span className="text-[11.5px] font-normal text-[#747775]">
                                     Thời gian gửi
                                 </span>
                                 <p className="mt-1 text-[#444746] dark:text-neutral-300">

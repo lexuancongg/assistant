@@ -345,7 +345,12 @@ class DocumentReader:
         resolved_local = os.path.abspath(file_path)
         temp_dir = os.path.abspath(tempfile.gettempdir())
         curr_dir = os.path.abspath(os.getcwd())
-        if not (resolved_local.startswith(temp_dir) or resolved_local.startswith(curr_dir)):
+        project_storage = os.path.abspath(os.path.join(curr_dir, "..", "storage"))
+        if not (
+            resolved_local.startswith(temp_dir)
+            or resolved_local.startswith(curr_dir)
+            or resolved_local.startswith(project_storage)
+        ):
             return self._download_from_s3(file_path)
 
         return resolved_local

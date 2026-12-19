@@ -89,8 +89,8 @@ export default function DashboardPage() {
     }, []);
 
     return (
-        <div className="flex-1 h-full w-full overflow-y-auto bg-gray-50 dark:bg-slate-950 scrollbar-thin">
-            <div className="p-4 pb-16 space-y-4 max-w-[1600px] mx-auto w-full">
+        <div className="flex-1 h-full w-full overflow-y-auto bg-white dark:bg-slate-950 scrollbar-thin">
+            <div className="px-6 pt-4 pb-16 space-y-4 max-w-[1600px] mx-auto w-full">
                 {/* 1. Hero Banner */}
                 <RagHeroBanner
                     userName={currentUser.name}

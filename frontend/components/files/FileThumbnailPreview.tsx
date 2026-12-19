@@ -88,7 +88,7 @@ async function renderPdfPage1ToImage(fileId: number | string): Promise<string | 
     const promise = (async () => {
         try {
             const pdfjs = await loadPdfJs();
-            const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+            const token = typeof window !== 'undefined' ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken')) : null;
             const headers: Record<string, string> = {};
             if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -195,7 +195,7 @@ export default function FileThumbnailPreview({
         let active = true;
         setThumbnailLoading(true);
 
-        const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+        const token = typeof window !== 'undefined' ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken')) : null;
         const headers: Record<string, string> = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -227,6 +227,8 @@ export default function FileThumbnailPreview({
                         const streamRes = await fetch(`${API_ROOT}/api/v1/files/${id}/stream`, { headers });
                         if (!streamRes.ok) {
                             serverThumbnailCache.set(key, '');
+                            textFailedCache.add(key);
+                            imageFailedCache.add(key);
                             if (active) setThumbnailLoading(false);
                             return;
                         }
@@ -333,7 +335,7 @@ export default function FileThumbnailPreview({
 
         let active = true;
         let createdObjectUrl: string | null = null;
-        const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+        const token = typeof window !== 'undefined' ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken')) : null;
         const headers: Record<string, string> = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -412,15 +414,6 @@ export default function FileThumbnailPreview({
                 <div className="absolute bottom-1 right-1.5 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-xs text-[7.5px] font-mono text-white/90 uppercase font-bold tracking-wider">
                     {ext}
                 </div>
-            </div>
-        );
-    }
-
-    if (thumbnailLoading) {
-        return (
-            <div className={`w-full h-full flex flex-col items-center justify-center bg-gray-50/80 dark:bg-slate-900 text-gray-400 p-2 ${className}`}>
-                <Loader2 className="w-5 h-5 animate-spin text-blue-500 mb-1" />
-                <span className="text-[8px] font-medium text-gray-500 dark:text-slate-400">Đang tải bản xem trước...</span>
             </div>
         );
     }

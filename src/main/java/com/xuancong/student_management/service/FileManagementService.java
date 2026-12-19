@@ -271,7 +271,7 @@ public class FileManagementService {
                     }
 
                     // 5. Theo chuẩn Google Drive: nếu tệp nằm trong một thư mục mà user đã có quyền truy cập cả thư mục
-                    // (thuộc Drive của tôi hoặc thuộc thư mục đã nằm trong Được chia sẻ với tôi), không trải phẳng tệp ra ngoài;
+                    // (thuộc Kho dữ liệu hoặc thuộc thư mục đã nằm trong Được chia sẻ với tôi), không trải phẳng tệp ra ngoài;
                     // chỉ hiện tệp ở cấp ngoài khi nó ở root (folder == null) hoặc nằm trong thư mục mà user KHÔNG mở được cả thư mục.
                     if (f.getFolder() != null) {
                         Long folderId = f.getFolder().getId();
@@ -357,7 +357,7 @@ public class FileManagementService {
                     ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, folder.getId(), originalFilename)
                     : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, originalFilename);
             if (duplicate) {
-                String folderDesc = folder != null ? "thư mục \"" + folder.getName() + "\"" : "thư mục gốc (Drive của tôi)";
+                String folderDesc = folder != null ? "thư mục \"" + folder.getName() + "\"" : "thư mục gốc (Kho dữ liệu)";
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Tệp tin \"" + originalFilename + "\" đã tồn tại trong " + folderDesc + ". Vui lòng đổi tên file hoặc tải lên phiên bản mới.");
             }
         }
@@ -539,7 +539,7 @@ public class FileManagementService {
                     ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, folderId, file.getName())
                     : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, file.getName());
             if (duplicate) {
-                String folderDesc = file.getFolder() != null ? "thư mục \"" + file.getFolder().getName() + "\"" : "Drive của tôi";
+                String folderDesc = file.getFolder() != null ? "thư mục \"" + file.getFolder().getName() + "\"" : "Kho dữ liệu";
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "Đã tồn tại tệp \"" + file.getName() + "\" trong " + folderDesc + ". Không thể khôi phục trùng tên.");
             }
@@ -695,7 +695,7 @@ public class FileManagementService {
                     ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, targetFolder.getId(), file.getName())
                     : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, file.getName());
             if (duplicate) {
-                String folderDesc = targetFolder != null ? "thư mục \"" + targetFolder.getName() + "\"" : "thư mục gốc (Drive của tôi)";
+                String folderDesc = targetFolder != null ? "thư mục \"" + targetFolder.getName() + "\"" : "thư mục gốc (Kho dữ liệu)";
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Tệp tin \"" + file.getName() + "\" đã tồn tại trong " + folderDesc + ".");
             }
         }
@@ -756,7 +756,7 @@ public class FileManagementService {
                         ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, fId, trimmedName)
                         : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, trimmedName);
                 if (duplicate) {
-                    String folderDesc = file.getFolder() != null ? "thư mục \"" + file.getFolder().getName() + "\"" : "thư mục gốc (Drive của tôi)";
+                    String folderDesc = file.getFolder() != null ? "thư mục \"" + file.getFolder().getName() + "\"" : "thư mục gốc (Kho dữ liệu)";
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Tệp tin \"" + trimmedName + "\" đã tồn tại trong " + folderDesc + ".");
                 }
             }
@@ -1354,7 +1354,7 @@ public class FileManagementService {
         String folderName = f.getFolder() != null ? f.getFolder().getName() : null;
         String originalLocation = (f.getFolder() != null && f.getFolder().getName() != null)
                 ? f.getFolder().getName()
-                : "Drive của tôi";
+                : "Kho dữ liệu";
         String owner = f.getUploadedBy() != null ? f.getUploadedBy().getName() : "tôi";
         String thumb = f.getThumbnailPath();
         String avatarUrl = f.getUploadedBy() != null ? f.getUploadedBy().getAvatarUrl() : null;

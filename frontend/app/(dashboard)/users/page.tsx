@@ -2,7 +2,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
-import { Search, Plus, MoreHorizontal, X, Loader2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, Plus, MoreHorizontal, X, Loader2, ChevronLeft, ChevronRight, ChevronDown, Check } from 'lucide-react';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import userService, { UserDto } from '@/services/user/userService';
 import toast from 'react-hot-toast';
@@ -22,6 +22,8 @@ export default function UsersPage() {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [role, setRole] = useState('USER');
+    const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+    const roleMenuRef = useRef<HTMLDivElement>(null);
     const [loading, setLoading] = useState(true);
     const [isCreating, setIsCreating] = useState(false);
     const [togglingId, setTogglingId] = useState<string | number | null>(null);
@@ -36,7 +38,7 @@ export default function UsersPage() {
             const parsed = raw ? JSON.parse(raw) : null;
             if (!parsed || parsed.role !== 'ADMIN') {
                 setAuthorized(false);
-                toast.error('Bạn không có quyền truy cập trang Quản lý nhân viên');
+                toast.error('Bạn không có quyền truy cập trang Quản lý nhân viên', { id: 'users-forbidden' });
                 router.replace('/home');
                 return;
             }
@@ -52,6 +54,9 @@ export default function UsersPage() {
             if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
                 setOpenMenuId(null);
                 setMenuCoords(null);
+            }
+            if (roleMenuRef.current && !roleMenuRef.current.contains(e.target as Node)) {
+                setRoleMenuOpen(false);
             }
         };
         const handleScroll = () => {
@@ -200,7 +205,7 @@ export default function UsersPage() {
     const activeMenuUser = openMenuId !== null ? users.find((u) => u.id === openMenuId) : null;
 
     return (
-        <div className="px-6 pt-3 pb-6 relative h-full overflow-y-auto flex flex-col font-sans">
+        <div className="px-6 pt-3 pb-6 relative h-full overflow-y-auto flex flex-col bg-white dark:bg-[#1E1F20] font-sans">
             {/* Header đồng bộ chuẩn Google Drive */}
             <div className="flex items-center justify-between pb-3 shrink-0 select-none">
                 <h1 className="text-[20px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] tracking-normal">
@@ -212,24 +217,24 @@ export default function UsersPage() {
                         resetCreateForm();
                         setShowCreateModal(true);
                     }}
-                    className="h-[36px] px-4 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer shadow-none"
+                    className="h-[36px] px-4 rounded-full bg-[#C2E7FF] hover:bg-[#b3dcfa] dark:bg-[#004A77] dark:hover:bg-[#005a91] text-[#001D35] dark:text-[#C2E7FF] text-[13px] font-normal inline-flex items-center gap-1.5 transition cursor-pointer"
                 >
                     <Plus className="w-4 h-4" />
                     <span>Thêm nhân viên</span>
                 </button>
             </div>
 
-            {/* Main Card */}
-            <div className="flex-1 bg-white dark:bg-[#1E1F20] rounded-2xl border border-[#E0E0E0] dark:border-neutral-800 p-6 flex flex-col justify-between shadow-xs">
+            {/* Clean borderless Google Drive canvas */}
+            <div className="flex-1 flex flex-col">
                 <div>
                     {/* Search Box chuẩn Google Drive */}
-                    <div className="relative w-72 mb-4">
-                        <Search className="w-4 h-4 text-[#747775] absolute left-3 top-2.5 pointer-events-none" />
+                    <div className="relative w-72 mb-3">
+                        <Search className="w-4 h-4 text-[#747775] absolute left-3 top-2 pointer-events-none" />
                         <input
                             value={query}
                             onChange={(e) => setQuery(e.target.value)}
                             placeholder="Tìm kiếm nhân viên..."
-                            className="w-full pl-9 pr-8 py-1.5 text-[13px] rounded-full bg-[#EDF2FC] dark:bg-[#282A2C] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] border-0 focus:bg-white dark:focus:bg-[#1E1F20] focus:outline-none focus:ring-1 focus:ring-[#0B57D0] transition"
+                            className="w-full pl-9 pr-8 py-1.5 text-[13px] rounded-full bg-[#F0F4F9] dark:bg-[#282A2C] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] border border-transparent focus:bg-white dark:focus:bg-[#1E1F20] focus:border-[#0B57D0] focus:outline-none transition"
                         />
                         {query && (
                             <button
@@ -252,7 +257,7 @@ export default function UsersPage() {
                                     <th className="py-2 px-3 font-normal w-[32%]">Email</th>
                                     <th className="py-2 px-3 font-normal w-[18%]">Vai trò</th>
                                     <th className="py-2 px-3 font-normal w-[12%]">Trạng thái</th>
-                                    <th className="py-2 px-3 font-normal w-16 text-center">Thao tác</th>
+                                    <th className="py-2 px-3 font-normal w-24 whitespace-nowrap text-center">Thao tác</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[#F0F0F0] dark:divide-neutral-800/60">
@@ -288,7 +293,7 @@ export default function UsersPage() {
                                                             avatarUrl={user.avatarUrl}
                                                             size="base"
                                                         />
-                                                        <span className="font-medium text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
+                                                        <span className="font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
                                                             {user.name}
                                                         </span>
                                                     </div>
@@ -346,7 +351,7 @@ export default function UsersPage() {
                 </div>
 
                 {/* Footer Pagination chuẩn Google Drive */}
-                <div className="flex items-center justify-between pt-4 border-t border-[#E0E0E0] dark:border-neutral-800 mt-6 text-[12.5px] text-[#747775] select-none">
+                <div className="flex items-center justify-between pt-3 border-t border-[#E0E0E0] dark:border-neutral-800 mt-3 text-[12.5px] text-[#747775] select-none">
                     <span>
                         {filtered.length === 0
                             ? '0 kết quả'
@@ -412,15 +417,17 @@ export default function UsersPage() {
             {/* Modal Thêm người dùng chuẩn Material 3 */}
             {showCreateModal && (
                 <div
+                    role="dialog"
+                    aria-modal="true"
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs px-4"
                     onClick={closeCreateModal}
                 >
                     <div
-                        className="bg-white dark:bg-[#282A2C] rounded-2xl w-full max-w-md p-6 shadow-2xl border border-gray-100 dark:border-neutral-700"
+                        className="bg-white dark:bg-[#1E1F20] rounded-3xl w-full max-w-md p-6 shadow-2xl border border-[#E0E2E0] dark:border-neutral-700"
                         onClick={(e) => e.stopPropagation()}
                     >
                         <div className="flex items-center justify-between mb-4">
-                            <h2 className="text-[18px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">Thêm nhân viên mới</h2>
+                            <h2 className="text-[20px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">Thêm nhân viên mới</h2>
                             <button
                                 type="button"
                                 onClick={closeCreateModal}
@@ -468,21 +475,50 @@ export default function UsersPage() {
                             </div>
                             <div>
                                 <label className="text-[12px] font-medium text-[#444746] dark:text-neutral-400">Vai trò</label>
-                                <select
-                                    value={role}
-                                    onChange={(e) => setRole(e.target.value)}
-                                    className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] text-[#1F1F1F] dark:text-[#E3E3E3] mt-1 outline-none focus:border-[#0B57D0] transition bg-transparent"
-                                >
-                                    <option value="USER" className="dark:bg-[#1E1F20]">Nhân viên</option>
-                                    <option value="MANAGER" className="dark:bg-[#1E1F20]">Quản lý</option>
-                                    <option value="ADMIN" className="dark:bg-[#1E1F20]">Quản trị viên</option>
-                                </select>
+                                <div className="relative mt-1" ref={roleMenuRef}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setRoleMenuOpen((prev) => !prev)}
+                                        className="w-full px-3.5 py-2 border border-[#DADCE0] dark:border-neutral-700 rounded-lg text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] outline-none focus:border-[#0B57D0] transition bg-transparent flex items-center justify-between cursor-pointer"
+                                    >
+                                        <span>
+                                            {role === 'ADMIN' ? 'Quản trị viên' : role === 'MANAGER' ? 'Quản lý' : 'Nhân viên'}
+                                        </span>
+                                        <ChevronDown className={`w-4 h-4 text-[#747775] transition-transform ${roleMenuOpen ? 'rotate-180' : ''}`} />
+                                    </button>
+                                    {roleMenuOpen && (
+                                        <div className="absolute left-0 right-0 mt-1.5 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-50">
+                                            {[
+                                                { value: 'USER', label: 'Nhân viên' },
+                                                { value: 'MANAGER', label: 'Quản lý' },
+                                                { value: 'ADMIN', label: 'Quản trị viên' },
+                                            ].map((opt) => (
+                                                <button
+                                                    key={opt.value}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setRole(opt.value);
+                                                        setRoleMenuOpen(false);
+                                                    }}
+                                                    className={`w-full px-3.5 py-2 text-left text-[12.5px] font-normal flex items-center justify-between transition cursor-pointer ${
+                                                        role === opt.value
+                                                            ? 'bg-[#e8f0fe] text-[#0b57d0] dark:bg-sky-950/60 dark:text-sky-300'
+                                                            : 'text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-neutral-700/60'
+                                                    }`}
+                                                >
+                                                    <span>{opt.label}</span>
+                                                    {role === opt.value && <Check className="w-3.5 h-3.5" />}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
                             </div>
-                            <div className="flex justify-end gap-2.5 mt-4 pt-2">
+                            <div className="flex justify-end gap-2 mt-4 pt-2">
                                 <button
                                     type="button"
                                     onClick={closeCreateModal}
-                                    className="h-[36px] px-4 rounded-full border border-[#747775]/40 hover:border-[#1F1F1F] dark:border-neutral-600 dark:hover:border-neutral-400 text-[13px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 transition cursor-pointer"
+                                    className="px-4 py-2 rounded-full text-[13px] font-normal text-[#0B57D0] hover:bg-[#EDF2FA] dark:hover:bg-neutral-800 transition cursor-pointer"
                                     disabled={isCreating}
                                 >
                                     Hủy
@@ -490,7 +526,7 @@ export default function UsersPage() {
                                 <button
                                     type="submit"
                                     disabled={isCreating}
-                                    className="h-[36px] px-5 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer shadow-none disabled:opacity-50"
+                                    className="px-5 py-2 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-[13px] font-normal inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
                                 >
                                     {isCreating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                                     <span>Tạo nhân viên</span>

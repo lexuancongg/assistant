@@ -31,29 +31,26 @@ export default function RagQueryLatencyChart({ dailyStats }: RagQueryLatencyChar
 
 
     return (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-5 shadow-xs flex flex-col justify-between">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-5 flex flex-col justify-between">
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3">
                 <div>
-                    <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
-                        Tần suất hỏi đáp & Thời gian phản hồi
+                    <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-slate-100">
+                        Tần suất hỏi đáp &amp; Phản hồi
                     </h3>
-                    <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
-                        Thống kê lượt hỏi đáp và tốc độ xử lý trong {range} ngày gần nhất
-                    </p>
                 </div>
 
                 {/* Range switcher */}
-                <div className="flex items-center bg-gray-100 dark:bg-slate-800/80 p-0.5 rounded-xl text-xs font-medium self-start sm:self-auto">
+                <div className="flex items-center bg-[#F0F4F9] dark:bg-slate-800/80 p-0.5 rounded-full text-[12px] font-normal self-start sm:self-auto">
                     {(['7', '14', '30'] as const).map((r) => (
                         <button
                             key={r}
                             type="button"
                             onClick={() => setRange(r)}
-                            className={`px-2.5 py-1 rounded-lg transition-all ${
+                            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
                                 range === r
-                                    ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 font-semibold shadow-2xs'
-                                    : 'text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-slate-200'
+                                    ? 'bg-white dark:bg-slate-700 text-[#0B57D0] dark:text-blue-400 shadow-2xs'
+                                    : 'text-[#444746] dark:text-slate-400 hover:text-[#1F1F1F] dark:hover:text-slate-200'
                             }`}
                         >
                             {r} ngày
@@ -63,27 +60,27 @@ export default function RagQueryLatencyChart({ dailyStats }: RagQueryLatencyChar
             </div>
 
             {/* Legend & Peak highlight */}
-            <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-[12px] pt-1 pb-4">
                 <div className="flex items-center gap-4">
                     <div className="flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-xs bg-blue-600"></span>
-                        <span className="text-gray-600 dark:text-slate-300 font-medium">
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#0B57D0]"></span>
+                        <span className="text-[#444746] dark:text-slate-300 font-normal">
                             Lượt hỏi đáp
                         </span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-xs bg-purple-500"></span>
-                        <span className="text-gray-600 dark:text-slate-300 font-medium">
-                            Thời gian phản hồi (ms)
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#747775]"></span>
+                        <span className="text-[#444746] dark:text-slate-300 font-normal">
+                            Phản hồi (ms)
                         </span>
                     </div>
                 </div>
 
-                <div className="text-[11px] font-mono text-gray-500 dark:text-slate-400">
+                <div className="text-[11.5px] text-[#747775] dark:text-slate-400">
                     {peak ? (
-                        <>Đỉnh: <span className="text-blue-600 dark:text-blue-400 font-bold">{peak.queries.toLocaleString()} lượt</span> ({peak.date})</>
+                        <>Cao nhất: <span className="text-[#1F1F1F] dark:text-slate-200 font-medium">{peak.queries.toLocaleString()} lượt</span> ({peak.date})</>
                     ) : (
-                        <span>Chưa có dữ liệu trong khoảng thời gian này</span>
+                        <span>Chưa có dữ liệu</span>
                     )}
                 </div>
             </div>
@@ -91,22 +88,20 @@ export default function RagQueryLatencyChart({ dailyStats }: RagQueryLatencyChar
             {/* Chart */}
             <div className="w-full h-[260px] min-w-0">
                 {mounted && data.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center gap-2 bg-gray-50/50 dark:bg-slate-800/30 rounded-xl border border-dashed border-gray-200 dark:border-slate-700">
-                        <span className="text-2xl">📊</span>
-                        <p className="text-xs text-gray-500 dark:text-slate-400 font-medium">Chưa có dữ liệu truy vấn trong {range} ngày gần nhất</p>
-                        <p className="text-[11px] text-gray-400 dark:text-slate-500">Biểu đồ sẽ tự cập nhật khi người dùng bắt đầu chat với AI</p>
+                    <div className="h-full flex flex-col items-center justify-center gap-1.5 bg-[#F8FAFD] dark:bg-slate-800/30 rounded-xl border border-dashed border-[#E0E2E0] dark:border-slate-700">
+                        <p className="text-[12.5px] text-[#444746] dark:text-slate-400 font-normal">Chưa có dữ liệu truy vấn trong {range} ngày qua</p>
                     </div>
                 ) : mounted ? (
                     <ResponsiveContainer width="100%" height="100%">
-                        <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                        <AreaChart data={data} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                             <defs>
                                 <linearGradient id="colorQueries" x1="0" y1="0" x2="0" y2="1">
                                     <stop offset="5%" stopColor="#2563EB" stopOpacity={0.25} />
-                                    <stop offset="95%" stopColor="#2563EB" stopOpacity={0.0} />
+                                    <stop offset="95%" stopColor="#0B57D0" stopOpacity={0.0} />
                                 </linearGradient>
                                 <linearGradient id="colorLatency" x1="0" y1="0" x2="0" y2="1">
-                                    <stop offset="5%" stopColor="#8B5CF6" stopOpacity={0.2} />
-                                    <stop offset="95%" stopColor="#8B5CF6" stopOpacity={0.0} />
+                                    <stop offset="5%" stopColor="#747775" stopOpacity={0.14} />
+                                    <stop offset="95%" stopColor="#747775" stopOpacity={0.0} />
                                 </linearGradient>
                             </defs>
 
@@ -114,31 +109,44 @@ export default function RagQueryLatencyChart({ dailyStats }: RagQueryLatencyChar
 
                             <XAxis
                                 dataKey="date"
-                                tick={{ fontSize: 11, fill: '#94a3b8' }}
+                                tick={{ fontSize: 11, fill: '#747775' }}
                                 axisLine={false}
                                 tickLine={false}
                             />
                             <YAxis
+                                yAxisId="left"
                                 domain={[0, 'auto']}
                                 allowDataOverflow={false}
-                                tick={{ fontSize: 11, fill: '#94a3b8' }}
+                                tick={{ fontSize: 11, fill: '#0B57D0' }}
                                 axisLine={false}
                                 tickLine={false}
+                                width={34}
+                            />
+                            <YAxis
+                                yAxisId="right"
+                                orientation="right"
+                                domain={[0, 'auto']}
+                                allowDataOverflow={false}
+                                tick={{ fontSize: 11, fill: '#747775' }}
+                                axisLine={false}
+                                tickLine={false}
+                                width={46}
+                                tickFormatter={(v) => `${v}ms`}
                             />
 
                             <Tooltip
                                 content={({ active, payload, label }) => {
                                     if (active && payload && payload.length) {
                                         return (
-                                            <div className="bg-white/95 dark:bg-slate-800/95 backdrop-blur-md p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 shadow-xl text-xs space-y-1">
-                                                <p className="font-semibold text-gray-900 dark:text-slate-100">{label}</p>
-                                                <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
-                                                    <span className="w-2 h-2 rounded-full bg-blue-600"></span>
-                                                    <span>Truy vấn: <strong>{payload[0]?.value?.toLocaleString()}</strong> lượt</span>
+                                            <div className="bg-white dark:bg-slate-800 p-2.5 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-xl text-xs space-y-1">
+                                                <p className="font-medium text-[#1F1F1F] dark:text-slate-100">{label}</p>
+                                                <div className="flex items-center gap-2 text-[#0B57D0] dark:text-blue-400">
+                                                    <span className="w-2 h-2 rounded-full bg-[#0B57D0]"></span>
+                                                    <span>Truy vấn: <span className="font-medium">{payload[0]?.value?.toLocaleString()}</span> lượt</span>
                                                 </div>
-                                                <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400">
-                                                    <span className="w-2 h-2 rounded-full bg-purple-600"></span>
-                                                    <span>Phản hồi: <strong>{payload[1]?.value}</strong> ms</span>
+                                                <div className="flex items-center gap-2 text-[#444746] dark:text-slate-300">
+                                                    <span className="w-2 h-2 rounded-full bg-[#747775]"></span>
+                                                    <span>Phản hồi: <span className="font-medium">{payload[1]?.value}</span> ms</span>
                                                 </div>
                                             </div>
                                         );
@@ -148,18 +156,20 @@ export default function RagQueryLatencyChart({ dailyStats }: RagQueryLatencyChar
                             />
 
                             <Area
+                                yAxisId="left"
                                 type="monotone"
                                 dataKey="queries"
-                                stroke="#2563EB"
-                                strokeWidth={2.5}
+                                stroke="#0B57D0"
+                                strokeWidth={2}
                                 fillOpacity={1}
                                 fill="url(#colorQueries)"
                             />
                             <Area
+                                yAxisId="right"
                                 type="monotone"
                                 dataKey="latency"
-                                stroke="#8B5CF6"
-                                strokeWidth={2}
+                                stroke="#747775"
+                                strokeWidth={1.75}
                                 strokeDasharray="4 4"
                                 fillOpacity={1}
                                 fill="url(#colorLatency)"

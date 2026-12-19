@@ -15,37 +15,34 @@ export default function TopQueriedDocsTable({ totalFiles = 28, documents }: TopQ
     const docs = documents && documents.length > 0 ? documents : [];
 
     return (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200/80 dark:border-slate-800 p-5 shadow-xs flex flex-col justify-between">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-5 flex flex-col justify-between">
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                 <div>
-                    <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
+                    <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-slate-100">
                         Tài liệu tra cứu nhiều nhất tuần này
                     </h3>
-                    <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
-                        Tài liệu được nhân viên tra cứu và trích xuất thông tin nhiều nhất
-                    </p>
                 </div>
                 <Link
                     href="/files"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+                    className="inline-flex items-center gap-1 text-[12.5px] font-normal text-[#0B57D0] dark:text-blue-400 hover:underline transition-colors"
                 >
-                    <span>Xem tất cả {totalFiles.toLocaleString()} file</span>
+                    <span>Xem tất cả {totalFiles.toLocaleString()} tệp</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
             </div>
 
             {/* Table */}
-            <div className="overflow-x-auto -mx-5 px-5">
-                <table className="w-full text-xs min-w-[650px] border-collapse">
+            <div className="overflow-x-auto">
+                <table className="w-full text-[12px] border-collapse">
                     <thead>
-                        <tr className="border-y border-gray-100 dark:border-slate-800 bg-gray-50/75 dark:bg-slate-800/40 text-[11px] font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-wider">
-                            <th className="py-2.5 px-4 text-left font-semibold">Tên tài liệu</th>
-                            <th className="py-2.5 px-3 text-left font-semibold whitespace-nowrap">Phòng ban</th>
-                            <th className="py-2.5 px-3 text-center font-semibold whitespace-nowrap">Quyền truy cập</th>
-                            <th className="py-2.5 px-3 text-right font-semibold whitespace-nowrap">Lượt trích dẫn</th>
-                            <th className="py-2.5 px-3 text-center font-semibold whitespace-nowrap">Độ hữu ích</th>
-                            <th className="py-2.5 px-4 text-right font-semibold whitespace-nowrap">Thao tác</th>
+                        <tr className="border-y border-gray-100 dark:border-slate-800 text-[11.5px] font-normal text-[#444746] dark:text-slate-400">
+                            <th className="py-2.5 px-2.5 text-left font-normal">Tên tài liệu</th>
+                            <th className="py-2.5 px-2 text-left font-normal whitespace-nowrap">Phòng ban</th>
+                            <th className="py-2.5 px-2 text-center font-normal whitespace-nowrap">Quyền truy cập</th>
+                            <th className="py-2.5 px-2 text-right font-normal whitespace-nowrap">Lượt trích dẫn</th>
+                            <th className="py-2.5 px-2 text-center font-normal whitespace-nowrap">Độ hữu ích</th>
+                            <th className="py-2.5 px-2.5 text-right font-normal whitespace-nowrap">Thao tác</th>
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-slate-800/60">
@@ -63,24 +60,18 @@ export default function TopQueriedDocsTable({ totalFiles = 28, documents }: TopQ
                                     className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group"
                                 >
                                     {/* Name & Format */}
-                                    <td className="py-3 px-4">
-                                        <div className="flex items-center gap-3">
+                                    <td className="py-2.5 px-2.5">
+                                        <div className="flex items-center gap-2.5">
                                             <span
-                                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider shrink-0 border ${
-                                                    doc.format === 'pdf'
-                                                        ? 'bg-rose-50 text-rose-600 border-rose-200/70 dark:bg-rose-950/40 dark:text-rose-400 dark:border-rose-900/50'
-                                                        : doc.format === 'docx'
-                                                        ? 'bg-blue-50 text-blue-600 border-blue-200/70 dark:bg-blue-950/40 dark:text-blue-400 dark:border-blue-900/50'
-                                                        : 'bg-emerald-50 text-emerald-600 border-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-900/50'
-                                                }`}
+                                                className="px-1.5 py-0.5 rounded text-[10px] font-normal uppercase tracking-wide shrink-0 bg-[#F0F4F9] text-[#444746] dark:bg-slate-800 dark:text-slate-300"
                                             >
                                                 {doc.format}
                                             </span>
                                             <div className="min-w-0 flex-1">
-                                                <p className="font-semibold text-gray-900 dark:text-slate-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate max-w-[220px] md:max-w-[280px] lg:max-w-[340px]">
+                                                <p className="font-normal text-[#1F1F1F] dark:text-slate-200 group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 truncate max-w-[155px] xl:max-w-[230px]">
                                                     {doc.name}
                                                 </p>
-                                                <p className="text-[11px] text-gray-400 dark:text-slate-500 font-mono mt-0.5">
+                                                <p className="text-[11px] text-[#747775] dark:text-slate-500 mt-0.5">
                                                     {doc.version} • {doc.size}
                                                 </p>
                                             </div>

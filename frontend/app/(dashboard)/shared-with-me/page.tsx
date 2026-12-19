@@ -453,12 +453,7 @@ function SharedWithMeContent() {
 
             const mappedItems = [...mappedFolders, ...mappedFiles];
             setItems(mappedItems);
-
-            if (mappedItems.length > 0) {
-                setSelectedIds([getItemKey(mappedItems[0])]);
-            } else {
-                setSelectedIds([]);
-            }
+            setSelectedIds([]);
         } catch (err) {
             console.error('Lỗi tải dữ liệu tệp được chia sẻ từ cơ sở dữ liệu:', err);
             toast.error('Lỗi tải danh sách tài liệu được chia sẻ');
@@ -1248,7 +1243,6 @@ function SharedWithMeContent() {
                                 <Edit3 className="w-4 h-4 text-gray-400" />
                                 <span>Đổi tên</span>
                             </div>
-                            <span className="text-[10px] text-gray-400 font-mono">Ctrl+Alt+E</span>
                         </button>
 
                         <button
@@ -1260,7 +1254,6 @@ function SharedWithMeContent() {
                                 <Copy className="w-4 h-4 text-gray-500" />
                                 <span>Tạo bản sao</span>
                             </div>
-                            <span className="text-[10px] text-gray-400 font-mono">Ctrl+C rồi đến Ctrl+V</span>
                         </button>
                     </div>
 

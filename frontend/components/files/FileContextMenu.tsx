@@ -250,13 +250,12 @@ export function FileContextMenu({
                             ? 'opacity-40 text-gray-400 dark:text-gray-500 cursor-not-allowed select-none'
                             : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer'
                     }`}
-                    title={selectedCount > 1 ? 'Không thể đổi tên cùng lúc nhiều tệp' : 'Đổi tên (Ctrl+Alt+E)'}
+                    title={selectedCount > 1 ? 'Không thể đổi tên cùng lúc nhiều tệp' : 'Đổi tên'}
                 >
                     <div className="flex items-center gap-2.5">
                         <Edit3 className="w-4 h-4 text-gray-500" />
                         <span>Đổi tên</span>
                     </div>
-                    <span className="text-[10.5px] text-gray-400 font-mono tracking-tight">Ctrl+Alt+E</span>
                 </button>
             )}
 
@@ -274,7 +273,6 @@ export function FileContextMenu({
                         <Copy className="w-4 h-4 text-gray-500" />
                         <span>Tạo bản sao</span>
                     </div>
-                    <span className="text-[10px] text-gray-400 font-mono tracking-tight">Ctrl+C rồi đến Ctrl+V</span>
                 </button>
             )}
 
@@ -294,29 +292,6 @@ export function FileContextMenu({
                         <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 fill-[#1a73e8]/20" />
                         <span>Hỏi Gemini</span>
                     </div>
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#c2e7ff] text-[#001d35] dark:bg-blue-900/60 dark:text-blue-200">
-                        Mới
-                    </span>
-                </button>
-            )}
-
-            {/* 5.1. Khai thác dữ liệu AI */}
-            {onExtractData && (
-                <button
-                    type="button"
-                    onClick={() => {
-                        onExtractData(file);
-                        onClose();
-                    }}
-                    className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition cursor-pointer"
-                >
-                    <div className="flex items-center gap-2.5">
-                        <BrainCircuit className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                        <span>Khai thác dữ liệu AI</span>
-                    </div>
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900/60 dark:text-purple-200">
-                        Bóc tách
-                    </span>
                 </button>
             )}
 

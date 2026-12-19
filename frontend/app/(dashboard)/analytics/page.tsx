@@ -16,7 +16,9 @@ import {
     CheckCircle2,
     Clock,
     Layers,
-    Bot
+    Bot,
+    ChevronDown,
+    Check,
 } from 'lucide-react';
 import {
     AreaChart,
@@ -44,6 +46,7 @@ export default function AnalyticsPage() {
 
     const [loading, setLoading] = useState(true);
     const [horizon, setHorizon] = useState<number>(6);
+    const [openHorizonMenu, setOpenHorizonMenu] = useState(false);
     const [forecastData, setForecastData] = useState<ForecastResponseDto | null>(null);
     const [files, setFiles] = useState<FileItemDto[]>([]);
     const [stats, setStats] = useState<DashboardStatsDto | null>(null);
@@ -244,34 +247,46 @@ export default function AnalyticsPage() {
     }, [chartData]);
 
     return (
-        <div className="px-6 pt-5 pb-8 space-y-6">
+        <div className="px-6 pt-4 pb-8 space-y-6 h-full overflow-y-auto">
             {/* Header */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                    <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                        Trung tâm Phân tích & Dự báo AI
-                        <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200/60 font-semibold px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                            <Sparkles className="w-3 h-3 text-blue-600" />
-                            Machine Learning Insights
-                        </span>
+                    <h1 className="text-[20px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        Phân tích &amp; Dự báo
                     </h1>
-                    <p className="text-xs text-gray-500 mt-1">
-                        Phân tích chuyên sâu dữ liệu tài liệu, xu hướng tăng trưởng và dự báo chuỗi thời gian bằng AI
-                    </p>
                 </div>
                 <div className="flex items-center gap-2">
-                    <select
-                        value={horizon}
-                        onChange={(e) => setHorizon(Number(e.target.value))}
-                        className="text-xs font-semibold bg-white border border-gray-200 rounded-xl px-3 py-2 text-gray-700 outline-none focus:ring-2 focus:ring-blue-100 transition shadow-xs"
-                    >
-                        <option value={3}>Dự báo 3 tháng tới</option>
-                        <option value={6}>Dự báo 6 tháng tới</option>
-                        <option value={12}>Dự báo 12 tháng tới</option>
-                    </select>
+                    <div className="relative">
+                        <button
+                            type="button"
+                            onClick={() => setOpenHorizonMenu((p) => !p)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#747775]/40 dark:border-neutral-700 bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-slate-200 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[12.5px] font-normal transition cursor-pointer"
+                        >
+                            <span>Dự báo {horizon} tháng tới</span>
+                            <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                        {openHorizonMenu && (
+                            <div className="absolute right-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                {[3, 6, 12].map((m) => (
+                                    <button
+                                        key={m}
+                                        type="button"
+                                        onClick={() => {
+                                            setHorizon(m);
+                                            setOpenHorizonMenu(false);
+                                        }}
+                                        className="w-full px-3.5 py-1.5 text-left font-normal hover:bg-gray-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                                    >
+                                        <span>Dự báo {m} tháng tới</span>
+                                        {horizon === m && <Check className="w-3.5 h-3.5 text-[#0B57D0]" />}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                     <button
                         onClick={loadAllData}
-                        className="p-2 rounded-xl bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 transition shadow-xs"
+                        className="p-2 rounded-lg bg-white dark:bg-[#1E1F20] border border-[#747775]/40 dark:border-neutral-700 text-gray-600 dark:text-slate-300 hover:bg-gray-50 dark:hover:bg-slate-800 transition cursor-pointer"
                         title="Tải lại phân tích"
                     >
                         <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-blue-600' : ''}`} />
@@ -281,53 +296,53 @@ export default function AnalyticsPage() {
 
             {/* KPI Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white rounded-2xl border border-gray-200/80 p-4 shadow-xs flex items-center justify-between">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex items-center justify-between">
                     <div>
-                        <p className="text-xs font-medium text-gray-500">Tổng tài liệu lưu trữ</p>
-                        <h3 className="text-2xl font-bold text-gray-900 mt-1">{totalFiles}</h3>
-                        <p className="text-[11px] text-emerald-600 font-medium flex items-center gap-0.5 mt-1">
-                            <ArrowUpRight className="w-3.5 h-3.5" /> +15% so với tháng trước
+                        <p className="text-[12px] font-normal text-[#444746] dark:text-slate-400">Tổng tài liệu</p>
+                        <h3 className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-1">{totalFiles}</h3>
+                        <p className="text-[11.5px] text-emerald-700 dark:text-emerald-400 font-normal flex items-center gap-0.5 mt-1">
+                            <ArrowUpRight className="w-3.5 h-3.5" /> +15% so tháng trước
                         </p>
                     </div>
-                    <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                        <FileText className="w-5 h-5" />
+                    <div className="w-9 h-9 rounded-full bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 flex items-center justify-center">
+                        <FileText className="w-4 h-4" />
                     </div>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-gray-200/80 p-4 shadow-xs flex items-center justify-between">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex items-center justify-between">
                     <div>
-                        <p className="text-xs font-medium text-gray-500">Tỷ lệ số hóa AI (RAG Index)</p>
-                        <h3 className="text-2xl font-bold text-gray-900 mt-1">{indexedRatio}%</h3>
-                        <p className="text-[11px] text-blue-600 font-medium flex items-center gap-0.5 mt-1">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> {aiIndexedCount}/{totalFiles} tài liệu sẵn sàng
+                        <p className="text-[12px] font-normal text-[#444746] dark:text-slate-400">Tỷ lệ số hóa AI</p>
+                        <h3 className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-1">{indexedRatio}%</h3>
+                        <p className="text-[11.5px] text-[#747775] dark:text-slate-400 font-normal flex items-center gap-1 mt-1">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#0B57D0]" /> {aiIndexedCount}/{totalFiles} sẵn sàng
                         </p>
                     </div>
-                    <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                        <Bot className="w-5 h-5" />
+                    <div className="w-9 h-9 rounded-full bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 flex items-center justify-center">
+                        <Bot className="w-4 h-4" />
                     </div>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-gray-200/80 p-4 shadow-xs flex items-center justify-between">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex items-center justify-between">
                     <div>
-                        <p className="text-xs font-medium text-gray-500">Dung lượng hoạt động</p>
-                        <h3 className="text-2xl font-bold text-gray-900 mt-1">45.2 MB</h3>
-                        <p className="text-[11px] text-gray-400 font-medium mt-1">AWS S3 Enterprise Cloud</p>
+                        <p className="text-[12px] font-normal text-[#444746] dark:text-slate-400">Dung lượng hoạt động</p>
+                        <h3 className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-1">45.2 MB</h3>
+                        <p className="text-[11.5px] text-[#747775] dark:text-slate-400 font-normal mt-1">Kho lưu trữ doanh nghiệp</p>
                     </div>
-                    <div className="w-11 h-11 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center">
-                        <HardDrive className="w-5 h-5" />
+                    <div className="w-9 h-9 rounded-full bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 flex items-center justify-center">
+                        <HardDrive className="w-4 h-4" />
                     </div>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-gray-200/80 p-4 shadow-xs flex items-center justify-between">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-4 flex items-center justify-between">
                     <div>
-                        <p className="text-xs font-medium text-gray-500">Dự phóng sau {horizon} tháng</p>
-                        <h3 className="text-xl font-bold text-indigo-700 mt-1">~{latestForecast.mb} MB</h3>
-                        <p className="text-[11px] text-indigo-600 font-medium flex items-center gap-0.5 mt-1">
-                            <Sparkles className="w-3.5 h-3.5" /> Khoảng ~{latestForecast.count} tài liệu mới
+                        <p className="text-[12px] font-normal text-[#444746] dark:text-slate-400">Dự phóng sau {horizon} tháng</p>
+                        <h3 className="text-[22px] font-normal text-[#1F1F1F] dark:text-slate-100 mt-1">~{latestForecast.mb} MB</h3>
+                        <p className="text-[11.5px] text-[#0B57D0] dark:text-blue-400 font-normal flex items-center gap-1 mt-1">
+                            <Sparkles className="w-3.5 h-3.5" /> Khoảng ~{latestForecast.count} tài liệu
                         </p>
                     </div>
-                    <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                        <TrendingUp className="w-5 h-5" />
+                    <div className="w-9 h-9 rounded-full bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 flex items-center justify-center">
+                        <TrendingUp className="w-4 h-4" />
                     </div>
                 </div>
             </div>

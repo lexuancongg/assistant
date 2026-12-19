@@ -1040,7 +1040,7 @@ export default function ShareModal({
                                                     </button>
 
                                                     {openDropdownId === dropdownKey && (
-                                                        <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-slate-700 py-1.5 z-[60] w-48 animate-in fade-in duration-100">
+                                                        <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-[60] w-48 animate-in fade-in duration-100">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => handleDeptLevelChange(dept.id, 'VIEWER')}
@@ -1118,7 +1118,7 @@ export default function ShareModal({
                                                     </button>
 
                                                     {openDropdownId === userDropdownKey && (
-                                                        <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-slate-700 py-1.5 z-50 w-44 animate-in fade-in duration-100">
+                                                        <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-50 w-44 animate-in fade-in duration-100">
                                                             <button
                                                                 type="button"
                                                                 onClick={() => handleUserLevelChange(user.id, 'VIEWER')}
@@ -1194,7 +1194,7 @@ export default function ShareModal({
                                         </button>
 
                                         {openDropdownId === 'scope-dropdown' && (
-                                            <div className="absolute left-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-slate-700 py-1.5 z-50 w-56 animate-in fade-in duration-100">
+                                            <div className="absolute left-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-50 w-56 animate-in fade-in duration-100">
                                                 <button
                                                     type="button"
                                                     onClick={() => {
@@ -1243,7 +1243,7 @@ export default function ShareModal({
                                 </button>
 
                                 {openDropdownId === 'general-role-dropdown' && (
-                                    <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-[4px] shadow-[0_2px_8px_rgba(60,64,67,0.2)] border border-gray-100 dark:border-slate-700 py-1.5 z-50 w-44 animate-in fade-in duration-100">
+                                    <div className="absolute right-0 top-full mt-1 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-50 w-44 animate-in fade-in duration-100">
                                         <div className="px-4 pt-1 pb-1.5 text-[11px] font-semibold text-[#444746] dark:text-slate-400 tracking-wider uppercase">
                                             VAI TRÒ
                                         </div>

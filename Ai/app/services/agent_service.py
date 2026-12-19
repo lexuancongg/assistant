@@ -352,48 +352,57 @@ class EnterpriseAgentEngine:
         available_files: Optional[List[str]] = None
     ) -> Optional[Dict[str, Any]]:
         """
-        Security Guard Agent: Thẩm định xem người dùng có đang cố tình tra cứu hoặc tóm tắt
-        tài liệu mà tài khoản hiện tại không có quyền truy cập hay không.
+        Security Guardrail (Deterministic): Kiểm tra nhanh xem câu hỏi có nhắc đích danh
+        tên tệp nằm trong danh sách không có quyền truy cập hay không.
+        (Quyền truy cập dữ liệu thực tế luôn được khóa cứng ở tầng Qdrant bằng allowed_document_ids.)
         """
-        if not forbidden_files:
+        if not forbidden_files or not question:
             return None
 
-        guard_prompt = f"""Bạn là Security Guard Agent chuyên kiểm soát quyền truy cập tài liệu doanh nghiệp.
-Nhiệm vụ: Thẩm định xem câu hỏi của người dùng có đang nhắm tới, hỏi về, hoặc yêu cầu tóm tắt/tra cứu một tài liệu nằm trong danh sách [TÀI LIỆU KHÔNG CÓ QUYỀN TRUY CẬP] hay không.
-Lưu ý:
-- Người dùng có thể dịch nghĩa (ví dụ: SNS = mạng xã hội, share = chia sẻ, spec/spect = tài liệu kỹ thuật/chức năng), dùng từ đồng nghĩa hoặc trích dẫn từ khóa đặc trưng của tệp.
-- Nếu câu hỏi KHÔNG liên quan đến bất kỳ tệp nào trong [TÀI LIỆU KHÔNG CÓ QUYỀN TRUY CẬP] hoặc chỉ hỏi về tệp trong [TÀI LIỆU ĐƯỢC PHÉP TRUY CẬP]: isTargetingForbidden = false.
+        norm_q = self._normalize_for_match(question)
+        if not norm_q:
+            return None
 
-[TÀI LIỆU KHÔNG CÓ QUYỀN TRUY CẬP]:
-{json.dumps(forbidden_files[:150], ensure_ascii=False)}
+        stop_words = {
+            "cho", "toi", "minh", "ban", "xin", "gui", "tim", "xem", "lay",
+            "file", "tep", "tai", "lieu", "van", "ho", "so", "ve", "cua",
+            "la", "gi", "nhu", "the", "nao", "co", "khong", "tom", "tat",
+            "doc", "hay", "giup", "noi", "dung", "trong", "nay", "kia", "do",
+            "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "txt", "md", "png", "jpg",
+        }
+        q_tokens = [t for t in norm_q.split() if t not in stop_words and len(t) >= 2]
+        q_token_set = set(q_tokens)
 
-[TÀI LIỆU ĐƯỢC PHÉP TRUY CẬP]:
-{json.dumps((available_files or [])[:150], ensure_ascii=False)}
+        allowed_stems = set()
+        for af in (available_files or []):
+            af_stem = self._normalize_for_match(re.sub(r'\.[^.]+$', '', af))
+            if af_stem:
+                allowed_stems.add(af_stem)
 
-Câu hỏi của người dùng: "{question}"
+        for fname in forbidden_files:
+            stem = self._normalize_for_match(re.sub(r'\.[^.]+$', '', fname))
+            if not stem or stem in allowed_stems:
+                continue
 
-BẮT BUỘC TRẢ VỀ JSON:
-{{
-  "isTargetingForbidden": true/false,
-  "matchedFile": "tên tệp bị hạn chế nếu có hoặc null",
-  "reason": "giải thích ngắn gọn lý do"
-}}"""
-        try:
-            response = retry(
-                lambda: self.client.models.generate_content(
-                    model=self.model,
-                    contents=guard_prompt,
-                    config={
-                        "response_mime_type": "application/json",
-                        "temperature": 0.0,
-                    },
-                )
-            )
-            data = self._parse_json_response(response.text)
-            if data.get("isTargetingForbidden"):
-                return data
-        except Exception as e:
-            logger.warning("SecurityGuardAgent check failed: %s", e)
+            # Khớp chính xác nguyên tên tệp (không phân biệt dấu/hoa thường)
+            if len(stem) >= 4 and re.search(rf'(?:^|\s){re.escape(stem)}(?:$|\s)', norm_q):
+                return {
+                    "isTargetingForbidden": True,
+                    "matchedFile": fname,
+                    "reason": f"Truy vấn nhắc trực tiếp tên tệp bị hạn chế '{fname}'",
+                }
+
+            # Khớp theo tỷ lệ token đặc trưng của tên tệp (>= 75% token và >= 2 token)
+            f_tokens = [t for t in stem.split() if t not in stop_words and len(t) >= 2]
+            if len(f_tokens) >= 2:
+                matched_count = sum(1 for ft in f_tokens if ft in q_token_set)
+                if matched_count >= 2 and (matched_count / len(f_tokens)) >= 0.75:
+                    return {
+                        "isTargetingForbidden": True,
+                        "matchedFile": fname,
+                        "reason": f"Truy vấn khớp tên tệp bị hạn chế '{fname}'",
+                    }
+
         return None
 
     @staticmethod

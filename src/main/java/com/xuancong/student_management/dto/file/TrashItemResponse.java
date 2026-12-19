@@ -19,6 +19,6 @@ public record TrashItemResponse(
     }
 
     public TrashItemResponse(Long id, String name, String fileType, String deletedBy, String deletedAt, String size) {
-        this(id, name, fileType, deletedBy, deletedAt, size, null, null, "Drive của tôi", deletedBy, null, null);
+        this(id, name, fileType, deletedBy, deletedAt, size, null, null, "Kho dữ liệu", deletedBy, null, null);
     }
 }

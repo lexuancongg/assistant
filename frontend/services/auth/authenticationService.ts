@@ -97,8 +97,10 @@ class AuthenticationService{
                     storage.removeItem('accessToken');
                     storage.removeItem('refreshToken');
                     storage.removeItem('authUsername');
+                    storage.removeItem('user');
                 }
-                window.localStorage.removeItem('user');
+                window.localStorage.removeItem('gemini_drive_active_session_id');
+                window.localStorage.removeItem('gemini_drive_chat_sessions_v2');
             }
         }catch(e){
             console.warn('Cannot clear storage', e);

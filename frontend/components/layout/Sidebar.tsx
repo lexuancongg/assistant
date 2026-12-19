@@ -21,6 +21,11 @@ import {
     ChevronDown,
     Star,
     KeyRound,
+    Table2,
+    BarChart3,
+    ShieldAlert,
+    FolderKanban,
+    Presentation,
 } from 'lucide-react';
 import authenticationService from '@/services/auth/authenticationService';
 import accessRequestService from '@/services/access/accessRequestService';
@@ -108,7 +113,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
         avatarUrl: '',
     });
 
-    // Folder tree state for "Drive của tôi" (default collapsed on initial load)
+    // Folder tree state for "Kho dữ liệu" (default collapsed on initial load)
     const [sidebarFolderTree, setSidebarFolderTree] = useState<any[]>([]);
     const [isDriveExpanded, setIsDriveExpanded] = useState<boolean>(false);
     const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(new Set());
@@ -307,7 +312,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
             (s: any) => s.type !== 'file' && s.name?.trim().toLowerCase() === trimmedName.toLowerCase()
         );
         if (duplicate) {
-            const parentName = createFolderTarget?.name || 'Drive của tôi';
+            const parentName = createFolderTarget?.name || 'Kho dữ liệu';
             const msg = `Thư mục "${trimmedName}" đã tồn tại trong ${parentName}`;
             toast.error(msg);
             throw new Error(msg);
@@ -767,7 +772,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                             {isOpen && <span className="truncate">Activity</span>}
                         </Link>
 
-                        {/* 5. Drive của tôi (Thay thế Kho File & Cây Thư mục) */}
+                        {/* 5. Kho dữ liệu (Thay thế Kho File & Cây Thư mục) */}
                         {isOpen ? (
                             <div className="w-full">
                                 <div
@@ -781,12 +786,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                                         setFolderContextMenu({
                                             isOpen: true,
                                             position: { x: e.clientX, y: e.clientY },
-                                            folder: { id: 'all', name: 'Drive của tôi', isRoot: true },
+                                            folder: { id: 'all', name: 'Kho dữ liệu', isRoot: true },
                                         });
                                     }}
                                     onDragOver={handleDriveRootDragOver}
                                     onDragLeave={handleDriveRootDragLeave}
-                                    onDrop={(e) => handleFolderDrop(null, 'Drive của tôi', e)}
+                                    onDrop={(e) => handleFolderDrop(null, 'Kho dữ liệu', e)}
                                     className={`flex items-center gap-1.5 py-1.5 px-2 rounded-full text-[12px] font-normal transition-all cursor-pointer select-none group ${
                                         dragOverFolderId === 'root'
                                             ? 'bg-blue-100 text-blue-900 dark:bg-blue-900/80 dark:text-blue-100 ring-2 ring-blue-500 scale-[1.01] shadow-xs'
@@ -794,7 +799,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                                             ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
                                             : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
                                     }`}
-                                    title="Drive của tôi"
+                                    title="Kho dữ liệu"
                                 >
                                     <button
                                         type="button"
@@ -811,7 +816,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                                         )}
                                     </button>
                                     <HardDrive className={`w-4 h-4 shrink-0 ${isDriveActive && !activeFolderId ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
-                                    <span className="truncate flex-1">Drive của tôi</span>
+                                    <span className="truncate flex-1">Kho dữ liệu</span>
                                 </div>
 
                                 {/* Cây thư mục lồng nhau phân cấp (bắt đầu thu gọn, thụt lề rõ ràng) */}
@@ -824,14 +829,14 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         ) : (
                             <Link
                                 href="/files"
-                                title="Drive của tôi"
+                                title="Kho dữ liệu"
                                 onContextMenu={(e) => {
                                     e.preventDefault();
                                     e.stopPropagation();
                                     setFolderContextMenu({
                                         isOpen: true,
                                         position: { x: e.clientX, y: e.clientY },
-                                        folder: { id: 'all', name: 'Drive của tôi', isRoot: true },
+                                        folder: { id: 'all', name: 'Kho dữ liệu', isRoot: true },
                                     });
                                 }}
                                 className={`flex items-center justify-center h-9 w-9 mx-auto rounded-full text-[12px] font-normal transition-colors ${
@@ -890,6 +895,93 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                         >
                             <Trash2 className={`w-4 h-4 shrink-0 ${pathname === '/trash' ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
                             {isOpen && <span className="truncate">Thùng rác</span>}
+                        </Link>
+                    </div>
+                </div>
+
+                {/* SECTION: KHAI THÁC DỮ LIỆU */}
+                <div>
+                    {isOpen && (
+                        <div className="px-3 mb-1">
+                            <span className="text-[10px] font-semibold tracking-wider text-gray-400 dark:text-slate-500 uppercase">
+                                Khai thác dữ liệu
+                            </span>
+                        </div>
+                    )}
+                    <div className="space-y-0.5">
+                        <Link
+                            href="/exploitation/extraction"
+                            title={!isOpen ? 'Bóc tách & So sánh' : undefined}
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
+                                isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
+                            } ${
+                                pathname.startsWith('/exploitation/extraction')
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
+                            }`}
+                        >
+                            <Table2 className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/extraction') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                            {isOpen && <span className="truncate">Bóc tách &amp; So sánh</span>}
+                        </Link>
+
+                        <Link
+                            href="/exploitation/knowledge"
+                            title={!isOpen ? 'Phân tích tri thức' : undefined}
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
+                                isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
+                            } ${
+                                pathname.startsWith('/exploitation/knowledge')
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
+                            }`}
+                        >
+                            <BarChart3 className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/knowledge') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                            {isOpen && <span className="truncate">Phân tích tri thức</span>}
+                        </Link>
+
+                        <Link
+                            href="/exploitation/security"
+                            title={!isOpen ? 'Kiểm soát DLP & RBAC' : undefined}
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
+                                isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
+                            } ${
+                                pathname.startsWith('/exploitation/security')
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
+                            }`}
+                        >
+                            <ShieldAlert className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/security') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                            {isOpen && <span className="truncate">Kiểm soát DLP &amp; RBAC</span>}
+                        </Link>
+
+                        <Link
+                            href="/exploitation/digest"
+                            title={!isOpen ? 'Tổng hợp & Gắn nhãn' : undefined}
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
+                                isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
+                            } ${
+                                pathname.startsWith('/exploitation/digest')
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
+                            }`}
+                        >
+                            <FolderKanban className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/digest') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                            {isOpen && <span className="truncate">Tổng hợp &amp; Gắn nhãn</span>}
+                        </Link>
+
+                        <Link
+                            href="/exploitation/studio"
+                            title={!isOpen ? 'Tạo Slide & Báo cáo' : undefined}
+                            className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
+                                isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
+                            } ${
+                                pathname.startsWith('/exploitation/studio')
+                                    ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'text-[#444746] dark:text-slate-300 hover:bg-[#f0f4f9] dark:hover:bg-slate-800/60 hover:text-[#1f1f1f] dark:hover:text-slate-100'
+                            }`}
+                        >
+                            <Presentation className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/studio') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
+                            {isOpen && <span className="truncate">Tạo Slide &amp; Báo cáo</span>}
                         </Link>
                     </div>
                 </div>

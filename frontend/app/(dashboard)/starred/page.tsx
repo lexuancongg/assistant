@@ -740,14 +740,14 @@ export default function StarredPage() {
                                     : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
                             }`}
                         >
-                            <span>{filterSource === 'all' ? 'Nguồn' : filterSource === 'drive' ? 'Drive của tôi' : 'Được chia sẻ'}</span>
+                            <span>{filterSource === 'all' ? 'Nguồn' : filterSource === 'drive' ? 'Kho dữ liệu' : 'Được chia sẻ'}</span>
                             <ChevronDown className="w-3 h-3 text-gray-500" />
                         </button>
                         {openFilterDropdown === 'source' && (
                             <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Tất cả nguồn' },
-                                    { key: 'drive', label: 'Drive của tôi' },
+                                    { key: 'drive', label: 'Kho dữ liệu' },
                                     { key: 'shared', label: 'Được chia sẻ với tôi' },
                                 ].map((opt) => (
                                     <button
@@ -963,7 +963,7 @@ export default function StarredPage() {
                                         const rawOwner = (file as any).uploadedByName || (file as any).ownerName || '';
                                         const ownerIsMe = isFileOwnedByMe(file);
                                         const ownerDisplay = ownerIsMe ? 'tôi' : (rawOwner.includes('@') ? rawOwner.split('@')[0] : (rawOwner || 'Thành viên'));
-                                        const location = file.folderName || 'Drive của tôi';
+                                        const location = file.folderName || 'Kho dữ liệu';
 
                                         return (
                                             <tr
@@ -1202,7 +1202,7 @@ export default function StarredPage() {
                                         </div>
                                         <div className="flex justify-between py-1 border-b border-gray-100 dark:border-slate-800">
                                             <span className="text-gray-500">Vị trí:</span>
-                                            <span className="font-medium">{selectedFile.folderName || 'Drive của tôi'}</span>
+                                            <span className="font-medium">{selectedFile.folderName || 'Kho dữ liệu'}</span>
                                         </div>
                                         <div className="flex justify-between py-1 border-b border-gray-100 dark:border-slate-800">
                                             <span className="text-gray-500">Sửa đổi lần cuối:</span>

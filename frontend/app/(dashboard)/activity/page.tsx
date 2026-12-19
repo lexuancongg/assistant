@@ -191,7 +191,7 @@ function formatDriveDate(dateStr?: string | null): string {
 }
 
 export default function ActivityPage() {
-    usePageBreadcrumb(['Activity']);
+    usePageBreadcrumb(['Hoạt động']);
     const router = useRouter();
 
     const [logs, setLogs] = useState<ActivityLogDto[]>([]);
@@ -363,7 +363,7 @@ export default function ActivityPage() {
             let wsLocation = notif.folderName || 'Được chia sẻ với tôi';
             if (nType === 'UPLOAD') {
                 wsAction = `${actor} đã tải lên`;
-                wsLocation = notif.folderName || 'Drive của tôi';
+                wsLocation = notif.folderName || 'Kho dữ liệu';
             } else if (nType === 'ACCESS_REQUEST') {
                 wsAction = `${actor} yêu cầu quyền truy cập`;
                 wsLocation = notif.folderName || 'Yêu cầu quyền';
@@ -426,7 +426,7 @@ export default function ActivityPage() {
                 actionText: `${actor} ${actionLabel}`,
                 actorName: actor,
                 ownerName: owner,
-                location: log.location || (log.type === 'share' ? 'Được chia sẻ với tôi' : 'Drive của tôi'),
+                location: log.location || (log.type === 'share' ? 'Được chia sẻ với tôi' : 'Kho dữ liệu'),
                 timestamp: formatDriveDate(dateSource),
                 rawTime,
             });
@@ -473,7 +473,7 @@ export default function ActivityPage() {
             <div className="px-6 pt-3 pb-0">
                 <div className="flex items-center justify-between">
                     <h1 className="text-[20px] font-normal text-[#1f1f1f] dark:text-slate-100 tracking-normal select-none">
-                        Activity
+                        Hoạt động
                     </h1>
                     <div className="flex items-center gap-2">
                         <button

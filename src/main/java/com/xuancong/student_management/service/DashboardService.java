@@ -246,12 +246,12 @@ public class DashboardService {
                     String ext = f.getFileType();
                     if (ext == null || ext.isBlank()) {
                         int dotIdx = f.getName() != null ? f.getName().lastIndexOf('.') : -1;
-                        ext = dotIdx > 0 ? f.getName().substring(dotIdx + 1) : "pdf";
+                        ext = dotIdx > 0 ? f.getName().substring(dotIdx + 1) : "file";
                     }
                     ext = ext.toLowerCase().trim();
-                    if (!ext.equals("pdf") && !ext.equals("docx") && !ext.equals("xlsx")) {
-                        ext = ext.contains("doc") ? "docx" : (ext.contains("xls") ? "xlsx" : "pdf");
-                    }
+                    if (ext.equals("doc")) ext = "docx";
+                    else if (ext.equals("xls")) ext = "xlsx";
+                    else if (ext.equals("markdown")) ext = "md";
 
                     long citeCount = citationCountByFile.getOrDefault(f.getId(), 0L);
                     double score = citationScoreByFile.getOrDefault(f.getId(), 0.0);

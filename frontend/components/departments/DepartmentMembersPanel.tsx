@@ -139,13 +139,13 @@ export default function DepartmentMembersPanel({
     const allSelected = members.length > 0 && selectedUserIds.length === members.length;
 
     return (
-        <div className="flex-1 bg-white dark:bg-[#1E1F20] rounded-2xl border border-[#E0E0E0] dark:border-neutral-800 p-6 flex flex-col justify-between min-w-0 select-none shadow-xs">
+        <div className="flex-1 pl-6 pt-4 flex flex-col justify-between min-w-0 select-none">
             <div>
                 {/* Department Header */}
-                <div className="flex items-center justify-between pb-4 border-b border-[#E0E0E0] dark:border-neutral-800">
+                <div className="flex items-center justify-between pb-3.5 border-b border-[#E0E2E0] dark:border-neutral-800">
                     <div>
                         <div className="flex items-center gap-1.5">
-                            <h2 className="text-[18px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] leading-none">
+                            <h2 className="text-[17px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] leading-none">
                                 {department.name}
                             </h2>
                             {onRename && (
@@ -159,8 +159,8 @@ export default function DepartmentMembersPanel({
                                 </button>
                             )}
                         </div>
-                        <p className="text-[12.5px] text-[#747775] mt-1.5">
-                            {members.length} thành viên đang hoạt động
+                        <p className="text-[12.5px] text-[#747775] mt-1">
+                            {members.length} thành viên
                         </p>
                     </div>
 
@@ -168,10 +168,10 @@ export default function DepartmentMembersPanel({
                         <button
                             type="button"
                             onClick={onOpenAddMember}
-                            className="h-[32px] px-3.5 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] active:scale-[0.98] text-white text-[12.5px] font-medium inline-flex items-center gap-1.5 transition cursor-pointer shadow-none"
+                            className="h-[34px] px-4 rounded-full bg-[#C2E7FF] hover:bg-[#b3dcfa] dark:bg-[#004A77] dark:hover:bg-[#005a91] text-[#001D35] dark:text-[#C2E7FF] text-[12.5px] font-normal inline-flex items-center gap-1.5 transition cursor-pointer"
                         >
                             <UserPlus className="w-3.5 h-3.5" />
-                            <span>Thêm</span>
+                            <span>Thêm thành viên</span>
                         </button>
                     </div>
                 </div>
@@ -192,7 +192,7 @@ export default function DepartmentMembersPanel({
                                 <th className="py-2 px-3 font-normal text-[#444746] dark:text-neutral-400 w-[42%]">Thành viên</th>
                                 <th className="py-2 px-3 font-normal text-[#444746] dark:text-neutral-400 w-44">Vai trò</th>
                                 <th className="py-2 px-3 font-normal text-[#444746] dark:text-neutral-400 w-40">Trạng thái</th>
-                                <th className="py-2 px-3 font-normal text-[#444746] dark:text-neutral-400 w-20 text-center">Thao tác</th>
+                                <th className="py-2 px-3 font-normal text-[#444746] dark:text-neutral-400 w-24 whitespace-nowrap text-center">Thao tác</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-[#F0F0F0] dark:divide-neutral-800/60">
@@ -225,7 +225,7 @@ export default function DepartmentMembersPanel({
                                                     size="base"
                                                 />
                                                 <div className="min-w-0">
-                                                    <p className="text-[13px] font-medium text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
+                                                    <p className="text-[13px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate">
                                                         {member.name}
                                                     </p>
                                                     <p className="text-[11.5px] text-[#747775] truncate">
@@ -273,8 +273,8 @@ export default function DepartmentMembersPanel({
                                     <td colSpan={5} className="py-16 text-center text-[#747775]">
                                         <div className="flex flex-col items-center justify-center">
                                             <Users className="w-8 h-8 text-[#747775]/60 mb-2 stroke-[1.5]" />
-                                            <p className="text-[13px] font-medium text-[#444746] dark:text-neutral-300">Chưa có thành viên nào trong phòng ban</p>
-                                            <p className="text-[12px] text-[#747775] mt-1">Nhấn &quot;Thêm&quot; để bổ sung nhân sự vào phòng ban này</p>
+                                            <p className="text-[13px] font-normal text-[#444746] dark:text-neutral-300">Chưa có thành viên nào trong phòng ban</p>
+                                            <p className="text-[12px] text-[#747775] mt-1">Nhấn &quot;Thêm thành viên&quot; để bổ sung nhân sự</p>
                                         </div>
                                     </td>
                                 </tr>

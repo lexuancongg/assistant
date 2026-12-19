@@ -222,6 +222,11 @@ export default function TrashPage() {
 
     // Empty trash confirmation modal state
     const [showEmptyTrashModal, setShowEmptyTrashModal] = useState(false);
+    const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<
+        | { type: 'single'; id: string | number }
+        | { type: 'bulk'; ids: (string | number)[] }
+        | null
+    >(null);
 
     // Current user context
     const [currentUser, setCurrentUser] = useState<{ name?: string; email?: string; role?: string } | null>(null);
@@ -436,25 +441,11 @@ export default function TrashPage() {
         }
     };
 
-    // Permanent Delete Single File
-    const handleDeletePermanent = async (id: string | number, e?: React.MouseEvent) => {
+    // Permanent Delete Single File (opens in-app confirmation modal)
+    const handleDeletePermanent = (id: string | number, e?: React.MouseEvent) => {
         e?.stopPropagation();
         if (isBulkProcessing) return;
-        if (!confirm('Bạn có chắc chắn muốn xóa vĩnh viễn file này? Thao tác không thể hoàn tác!')) return;
-        setIsBulkProcessing(true);
-        try {
-            await fileManagementService.deletePermanently(id);
-            toast.success('Đã xóa vĩnh viễn file!');
-            await loadTrash(true);
-            if (detailFileId === id) {
-                setDetailFileId(null);
-                setIsDetailDrawerOpen(false);
-            }
-        } catch (err: any) {
-            toast.error('Xóa vĩnh viễn thất bại: ' + (err?.message || err));
-        } finally {
-            setIsBulkProcessing(false);
-        }
+        setPermanentDeleteTarget({ type: 'single', id });
     };
 
     // Bulk Restore
@@ -474,21 +465,33 @@ export default function TrashPage() {
         }
     };
 
-    // Bulk Delete Permanent
-    const handleBulkDeletePermanent = async () => {
+    // Bulk Delete Permanent (opens in-app confirmation modal)
+    const handleBulkDeletePermanent = () => {
         if (selectedIds.size === 0 || isBulkProcessing) return;
         const ids = Array.from(selectedIds);
-        if (!confirm(`CẢNH BÁO: Bạn có chắc chắn muốn xóa vĩnh viễn ${ids.length} mục đã chọn?\nThao tác này hoàn toàn không thể hoàn tác!`)) {
-            return;
-        }
+        setPermanentDeleteTarget({ type: 'bulk', ids });
+    };
+
+    const confirmPermanentDelete = async () => {
+        if (!permanentDeleteTarget || isBulkProcessing) return;
         setIsBulkProcessing(true);
         try {
-            await fileManagementService.deletePermanentlyBatch(ids);
-            toast.success(`Đã xóa vĩnh viễn ${ids.length} file!`);
+            if (permanentDeleteTarget.type === 'single') {
+                await fileManagementService.deletePermanently(permanentDeleteTarget.id);
+                toast.success('Đã xóa vĩnh viễn tệp!');
+                if (detailFileId === permanentDeleteTarget.id) {
+                    setDetailFileId(null);
+                    setIsDetailDrawerOpen(false);
+                }
+            } else {
+                await fileManagementService.deletePermanentlyBatch(permanentDeleteTarget.ids);
+                toast.success(`Đã xóa vĩnh viễn ${permanentDeleteTarget.ids.length} tệp!`);
+                setSelectedIds(new Set());
+            }
+            setPermanentDeleteTarget(null);
             await loadTrash(true);
-            setSelectedIds(new Set());
         } catch (err: any) {
-            toast.error('Xóa hàng loạt thất bại: ' + (err?.message || err));
+            toast.error('Xóa vĩnh viễn thất bại: ' + (err?.message || err));
         } finally {
             setIsBulkProcessing(false);
         }
@@ -719,7 +722,7 @@ export default function TrashPage() {
                             {filterSource === 'all'
                                 ? 'Nguồn'
                                 : filterSource === 'mydrive'
-                                ? 'Drive của tôi'
+                                ? 'Kho dữ liệu'
                                 : 'Được chia sẻ với tôi'}
                         </span>
                         <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
@@ -729,7 +732,7 @@ export default function TrashPage() {
                         <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
                                 { key: 'all', label: 'Tất cả nguồn' },
-                                { key: 'mydrive', label: 'Drive của tôi' },
+                                { key: 'mydrive', label: 'Kho dữ liệu' },
                                 { key: 'shared', label: 'Được chia sẻ với tôi' },
                             ].map((opt) => (
                                 <button
@@ -771,7 +774,7 @@ export default function TrashPage() {
             <div className="px-6 py-2 shrink-0">
                 <div className="bg-[#EDF2FA] dark:bg-slate-800/80 rounded-2xl px-5 py-3 flex items-center justify-between border border-transparent">
                     <p className="text-[13px] text-[#444746] dark:text-slate-300 font-normal">
-                        Các mục trong thùng rác sẽ bị xoá vĩnh viễn sau 30 ngày
+                        Các mục trong thùng rác sẽ bị xóa vĩnh viễn sau 30 ngày
                     </p>
                     <button
                         type="button"
@@ -872,21 +875,21 @@ export default function TrashPage() {
                             <table className="w-full table-fixed text-left border-collapse">
                                 <thead>
                                     <tr className="border-b border-gray-200/90 dark:border-slate-800 text-[11.5px] font-medium text-[#444746] dark:text-slate-400 select-none h-10">
-                                        <th className="py-2 px-3 w-[40%] min-w-0">
+                                        <th className="py-2 px-3 w-[32%] min-w-0">
                                             <div className="flex items-center gap-2">
                                                 <span>Tên</span>
                                             </div>
                                         </th>
-                                        <th className="py-2 px-3 w-[15%] min-w-0">
+                                        <th className="py-2 px-3 w-[14%] min-w-0">
                                             <span>Chủ sở hữu</span>
                                         </th>
-                                        <th className="py-2 px-3 w-[18%] min-w-0">
+                                        <th className="py-2 px-3 w-[20%] min-w-0">
                                             <button
                                                 type="button"
                                                 onClick={() => setSortOrder(sortOrder === 'desc' ? 'asc' : 'desc')}
-                                                className="inline-flex items-center gap-1.5 hover:text-[#1F1F1F] dark:hover:text-slate-200 transition cursor-pointer"
+                                                className="inline-flex items-center gap-1.5 hover:text-[#1F1F1F] dark:hover:text-slate-200 transition cursor-pointer whitespace-nowrap"
                                             >
-                                                <span className="truncate">Ngày chuyển vào thùng ...</span>
+                                                <span>Ngày chuyển vào thùng rác</span>
                                                 <div className="w-4 h-4 rounded-full bg-blue-100 dark:bg-blue-900/60 text-blue-600 flex items-center justify-center shrink-0">
                                                     {sortOrder === 'desc' ? (
                                                         <ArrowDown className="w-2.5 h-2.5" />
@@ -896,13 +899,13 @@ export default function TrashPage() {
                                                 </div>
                                             </button>
                                         </th>
-                                        <th className="py-2 px-3 w-[11%] min-w-0">
+                                        <th className="py-2 px-3 w-[10%] min-w-0">
                                             <span>Kích cỡ tệp</span>
                                         </th>
-                                        <th className="py-2 px-3 w-[12%] min-w-0">
+                                        <th className="py-2 px-3 w-[11%] min-w-0">
                                             <span>Vị trí gốc</span>
                                         </th>
-                                        <th className="py-2 pr-3 w-[4%] text-right">
+                                        <th className="py-2 pr-3 w-[13%] text-right">
                                             <button
                                                 type="button"
                                                 onClick={() => setSortOrder(sortOrder === 'desc' ? 'asc' : 'desc')}
@@ -1172,7 +1175,7 @@ export default function TrashPage() {
                                                 <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#747775]/40 bg-white dark:bg-slate-800 text-[11px] font-normal text-[#1F1F1F] dark:text-slate-200">
                                                     <Folder className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
                                                     <span className="truncate max-w-[180px]">
-                                                        {effectiveDetailItem.folderName || effectiveDetailItem.originalLocation || 'Drive của tôi'}
+                                                        {effectiveDetailItem.folderName || effectiveDetailItem.originalLocation || 'Kho dữ liệu'}
                                                     </span>
                                                 </div>
                                             </div>
@@ -1207,34 +1210,70 @@ export default function TrashPage() {
             </div>
 
             {/* ── EMPTY TRASH CONFIRMATION MODAL ── */}
-            {showEmptyTrashModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-                    <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 max-w-md w-full shadow-2xl border border-gray-200 dark:border-slate-800 animate-in zoom-in-95 duration-150">
-                        <div className="flex items-center gap-3 mb-3">
-                            <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 flex items-center justify-center shrink-0">
-                                <Trash2 className="w-5 h-5" />
-                            </div>
-                            <h3 className="text-lg font-medium text-[#1F1F1F] dark:text-[#E3E3E3]">
-                                Dọn sạch thùng rác?
-                            </h3>
-                        </div>
+            {permanentDeleteTarget && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4 animate-in fade-in duration-150"
+                >
+                    <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] p-6 max-w-[400px] w-full shadow-[0_8px_30px_rgba(0,0,0,0.18)] animate-in zoom-in-95 duration-150 text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        <h3 className="text-[20px] font-normal leading-snug text-[#1F1F1F] dark:text-[#E3E3E3]">
+                            {permanentDeleteTarget.type === 'bulk'
+                                ? `Xóa vĩnh viễn ${permanentDeleteTarget.ids.length} mục?`
+                                : 'Xóa vĩnh viễn tệp này?'}
+                        </h3>
 
-                        <p className="text-[13px] text-[#444746] dark:text-slate-300 leading-relaxed mb-6">
-                            Tất cả các mục trong thùng rác sẽ bị xoá vĩnh viễn và bạn sẽ không thể khôi phục lại các mục này.
+                        <p className="text-[14px] text-[#444746] dark:text-slate-300 leading-relaxed mt-3 mb-6">
+                            {permanentDeleteTarget.type === 'bulk'
+                                ? `${permanentDeleteTarget.ids.length} mục đã chọn sẽ bị xóa vĩnh viễn và không thể khôi phục.`
+                                : 'Tệp này sẽ bị xóa vĩnh viễn và bạn sẽ không thể khôi phục lại.'}
+                        </p>
+
+                        <div className="flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                disabled={isBulkProcessing}
+                                onClick={() => setPermanentDeleteTarget(null)}
+                                className="px-5 py-2 text-[14px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#0B57D0]/10 dark:hover:bg-blue-950/40 rounded-full transition cursor-pointer disabled:opacity-50"
+                            >
+                                Hủy
+                            </button>
+                            <button
+                                type="button"
+                                disabled={isBulkProcessing}
+                                onClick={confirmPermanentDelete}
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] rounded-full transition cursor-pointer disabled:opacity-50"
+                            >
+                                {isBulkProcessing ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {showEmptyTrashModal && (
+                <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4 animate-in fade-in duration-150">
+                    <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] p-6 max-w-[400px] w-full shadow-[0_8px_30px_rgba(0,0,0,0.18)] animate-in zoom-in-95 duration-150 text-[#1F1F1F] dark:text-[#E3E3E3]">
+                        <h3 className="text-[20px] font-normal leading-snug text-[#1F1F1F] dark:text-[#E3E3E3]">
+                            Dọn sạch thùng rác?
+                        </h3>
+
+                        <p className="text-[14px] text-[#444746] dark:text-slate-300 leading-relaxed mt-3 mb-6">
+                            Tất cả các mục trong thùng rác sẽ bị xóa vĩnh viễn và không thể khôi phục.
                         </p>
 
                         <div className="flex items-center justify-end gap-2">
                             <button
                                 type="button"
                                 onClick={() => setShowEmptyTrashModal(false)}
-                                className="px-5 py-2 text-[13px] font-medium text-[#0B57D0] dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 rounded-full transition cursor-pointer"
+                                className="px-5 py-2 text-[14px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#0B57D0]/10 dark:hover:bg-blue-950/40 rounded-full transition cursor-pointer"
                             >
                                 Hủy
                             </button>
                             <button
                                 type="button"
                                 onClick={handleEmptyTrash}
-                                className="px-5 py-2 text-[13px] font-medium text-white bg-red-600 hover:bg-red-700 rounded-full transition shadow-xs cursor-pointer"
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] rounded-full transition cursor-pointer"
                             >
                                 Dọn sạch thùng rác
                             </button>
@@ -1313,7 +1352,7 @@ export default function TrashPage() {
                     <div className="flex items-center gap-1.5 text-[12px] text-[#444746] dark:text-slate-300 truncate">
                         <Folder className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400 shrink-0" />
                         <span className="truncate">
-                            {item.folderName || item.originalLocation || 'Drive của tôi'}
+                            {item.folderName || item.originalLocation || 'Kho dữ liệu'}
                         </span>
                     </div>
                 </td>
@@ -1510,7 +1549,7 @@ export default function TrashPage() {
 
                 <div className="border-t border-gray-100 dark:border-slate-700/80 my-1" />
 
-                {/* 4. Xoá vĩnh viễn */}
+                {/* 4. Xóa vĩnh viễn */}
                 <button
                     type="button"
                     onClick={(e) => {
@@ -1520,7 +1559,7 @@ export default function TrashPage() {
                     className="w-full text-left px-4 py-2 text-[13px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center gap-3 transition cursor-pointer"
                 >
                     <Trash2 className="w-4 h-4 text-[#444746] dark:text-slate-400" />
-                    <span>Xoá vĩnh viễn</span>
+                    <span>Xóa vĩnh viễn</span>
                 </button>
             </div>
         );

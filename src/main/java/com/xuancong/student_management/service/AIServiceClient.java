@@ -140,6 +140,38 @@ public class AIServiceClient {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    public java.util.Map<String, Object> postExploitation(String endpointPath, Object payload) {
+        try {
+            return restClient.post()
+                    .uri(aiServiceUrl + "/api/v1/exploitation" + endpointPath)
+                    .header("X-Internal-Secret", internalAiSecret)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(java.util.Map.class);
+        } catch (RestClientException e) {
+            log.warn("Call AI exploitation {} failed: {}", endpointPath, e.getMessage());
+            return null;
+        }
+    }
+
+    public byte[] postExploitationBytes(String endpointPath, Object payload) {
+        try {
+            return restClient.post()
+                    .uri(aiServiceUrl + "/api/v1/exploitation" + endpointPath)
+                    .header("X-Internal-Secret", internalAiSecret)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(byte[].class);
+        } catch (RestClientException e) {
+            log.warn("Call AI exploitation bytes {} failed: {}", endpointPath, e.getMessage());
+            return null;
+        }
+    }
+
     public void deleteDocument(Long documentId) {
         if (documentId == null) return;
         try {

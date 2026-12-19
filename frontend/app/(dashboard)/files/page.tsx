@@ -255,9 +255,9 @@ function formatGoogleDriveDetailDate(dateStr?: string | number | null): string {
 function FilesContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
-    usePageBreadcrumb(['Drive của tôi']);
+    usePageBreadcrumb(['Kho dữ liệu']);
     const [selectedFolder, setSelectedFolder] = useState('all');
-    const [selectedFolderName, setSelectedFolderName] = useState('Drive của tôi');
+    const [selectedFolderName, setSelectedFolderName] = useState('Kho dữ liệu');
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<'all' | 'pdf' | 'docx' | 'xlsx' | 'indexed' | 'pending'>('all');
     const [tagFilter, setTagFilter] = useState('all');
@@ -268,7 +268,7 @@ function FilesContent() {
     const [filterPeople, setFilterPeople] = useState<'all' | 'me' | 'not_me'>('all');
     const [filterModified, setFilterModified] = useState<'all' | 'today' | '7days' | '30days' | 'year'>('all');
     const [filterSource, setFilterSource] = useState<'all' | 'starred' | 'shared'>('all');
-    const [openFilterDropdown, setOpenFilterDropdown] = useState<'type' | 'people' | 'modified' | 'source' | null>(null);
+    const [openFilterDropdown, setOpenFilterDropdown] = useState<'type' | 'people' | 'modified' | 'source' | 'tag' | null>(null);
 
     // Google Drive View Mode: List vs Grid
     const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
@@ -311,6 +311,13 @@ function FilesContent() {
     const [versionModalFile, setVersionModalFile] = useState<any | null>(null);
     const [onlyOfficeModalFile, setOnlyOfficeModalFile] = useState<any | null>(null);
     const [extractModalFile, setExtractModalFile] = useState<any | null>(null);
+    const [previewModal, setPreviewModal] = useState<{
+        id: string | number;
+        name: string;
+        ext: string;
+        blobUrl?: string;
+        textContent?: string;
+    } | null>(null);
     const [dragOverFolderId, setDragOverFolderId] = useState<string | number | null>(null);
 
     // Google Drive style snackbar toast for file move: Đã di chuyển “...” vào “...”
@@ -412,14 +419,50 @@ function FilesContent() {
                 return;
             }
             const ext = (previewData?.fileType || file.fileType || '').toLowerCase();
-            const isDirectBrowserView = ['md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+            const isDirectBrowserView = ['pdf', 'md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
             if (isDirectBrowserView) {
+                if (targetUrl.includes('/api/v1/files/')) {
+                    const token = typeof window !== 'undefined'
+                        ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken'))
+                        : null;
+                    const res = await fetch(targetUrl, {
+                        headers: token ? { Authorization: `Bearer ${token}` } : {},
+                    });
+                    if (!res.ok) {
+                        throw new Error(`HTTP ${res.status}`);
+                    }
+                    const rawBlob = await res.blob();
+                    const mimeMap: Record<string, string> = {
+                        pdf: 'application/pdf',
+                        txt: 'text/plain; charset=utf-8',
+                        md: 'text/plain; charset=utf-8',
+                        markdown: 'text/plain; charset=utf-8',
+                        json: 'application/json; charset=utf-8',
+                        png: 'image/png',
+                        jpg: 'image/jpeg',
+                        jpeg: 'image/jpeg',
+                        webp: 'image/webp',
+                        gif: 'image/gif',
+                        svg: 'image/svg+xml',
+                    };
+                    const typedBlob = mimeMap[ext] ? new Blob([rawBlob], { type: mimeMap[ext] }) : rawBlob;
+                    const isText = ['txt', 'md', 'markdown', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css'].includes(ext);
+                    if (isText) {
+                        const textContent = await typedBlob.text();
+                        setPreviewModal({ id: file.id, name: file.name, ext, textContent });
+                    } else {
+                        const blobUrl = URL.createObjectURL(typedBlob);
+                        setPreviewModal({ id: file.id, name: file.name, ext, blobUrl });
+                    }
+                    toast.success('Đã mở tệp ' + file.name, { id: `preview-${file.id}` });
+                    return;
+                }
                 window.open(targetUrl, '_blank', 'noopener,noreferrer');
                 toast.success('Đã mở tệp ' + file.name);
                 return;
             }
             if (targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1')) {
-                toast.error('Tệp đang lưu trên Localhost máy cá nhân (Google Docs cần link internet để nạp). Đang mở bản xem trước...');
+                toast('Tệp đang lưu cục bộ — đang mở bản xem trước chi tiết.', { id: `preview-local-${file.id}` });
                 handleRowClick(file);
                 setShowDetailsDrawer(true);
                 return;
@@ -427,8 +470,13 @@ function FilesContent() {
             const gDocsUrl = `https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`;
             window.open(gDocsUrl, '_blank', 'noopener,noreferrer');
             toast.success('Đã mở tài liệu trên Google Docs!');
-        } catch (err) {
-            console.error('Lỗi khi mở tài liệu:', err);
+        } catch (err: any) {
+            if (err?.message?.includes('HTTP 404')) {
+                toast.error('Không tìm thấy tệp vật lý trên hệ thống lưu trữ.', { id: `preview-404-${file.id}` });
+            } else {
+                console.error('Lỗi khi mở tài liệu:', err);
+                toast.error('Không thể mở tài liệu.', { id: `preview-err-${file.id}` });
+            }
             handleRowClick(file);
             setShowDetailsDrawer(true);
         }
@@ -589,12 +637,12 @@ function FilesContent() {
                             setSelectedFolderName(fileDetail.folderName || 'Thư mục');
                         } else {
                             setSelectedFolder('all');
-                            setSelectedFolderName('Drive của tôi');
+                            setSelectedFolderName('Kho dữ liệu');
                         }
                         setSelectedFileIds([fileIdParam.toString()]);
                         setActiveDetailFile(fileDetail);
                         setShowDetailsDrawer(true);
-                        toast.success(`Đang mở tài liệu: ${fileDetail.name}`);
+                        toast.success(`Đang mở tài liệu: ${fileDetail.name}`, { id: `open-file-${fileDetail.id}` });
                     }
                 })
                 .catch(async (err) => {
@@ -646,7 +694,7 @@ function FilesContent() {
         } else {
             
             setSelectedFolder('all');
-            setSelectedFolderName('Drive của tôi');
+            setSelectedFolderName('Kho dữ liệu');
         }
         if (searchParams.get('action') === 'new_folder') {
             setShowCreateFolder(true);
@@ -685,7 +733,7 @@ function FilesContent() {
     const navigateToFolder = (folderId: string | number, folderName: string) => {
         if (folderId === 'all') {
             setSelectedFolder('all');
-            setSelectedFolderName('Drive của tôi');
+            setSelectedFolderName('Kho dữ liệu');
             router.push('/files');
         } else {
             setSelectedFolder(folderId.toString());
@@ -1042,7 +1090,7 @@ function FilesContent() {
 
     const filesInFolder = useMemo(() => {
         if (selectedFolder === 'all' || !activeFolderIds) {
-            // Theo chuẩn Google Drive: Thư mục gốc "Drive của tôi" chỉ chứa file do chính người dùng sở hữu
+            // Theo chuẩn Google Drive: Thư mục gốc "Kho dữ liệu" chỉ chứa file do chính người dùng sở hữu
             // hoặc file nằm trong thư mục thuộc Drive của người dùng. File người khác chia sẻ sẽ nằm ở "Được chia sẻ với tôi".
             return files.filter((f) => {
                 if (f.folderId) return true;
@@ -1140,21 +1188,15 @@ function FilesContent() {
             } else if (filterType === 'pdf') {
                 matchesType = ext === 'pdf';
             } else if (filterType === 'document') {
-                matchesType = ['docx', 'doc', 'txt', 'rtf', 'odt'].includes(ext);
+                matchesType = ['docx', 'doc', 'rtf', 'odt'].includes(ext);
             } else if (filterType === 'spreadsheet') {
                 matchesType = ['xlsx', 'xls', 'csv'].includes(ext);
             } else if (filterType === 'presentation') {
                 matchesType = ['pptx', 'ppt'].includes(ext);
             } else if (filterType === 'photo') {
                 matchesType = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'svg', 'bmp'].includes(ext);
-            } else if (filterType === 'video') {
-                matchesType = ['mp4', 'mkv', 'avi', 'mov', 'webm'].includes(ext);
-            } else if (filterType === 'archive') {
-                matchesType = ['zip', 'rar', '7z', 'tar', 'gz'].includes(ext);
-            } else if (filterType === 'audio') {
-                matchesType = ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg'].includes(ext);
             } else if (filterType === 'markdown') {
-                matchesType = ['md', 'markdown'].includes(ext);
+                matchesType = ['md', 'markdown', 'txt'].includes(ext);
             }
 
             // 2. People filter
@@ -1302,7 +1344,7 @@ function FilesContent() {
                 setDeleteModal(null);
                 await loadData(true);
                 if (selectedFolder === folderId.toString()) {
-                    navigateToFolder('all', 'Drive của tôi');
+                    navigateToFolder('all', 'Kho dữ liệu');
                 }
             } else if (deleteModal.type === 'file' && deleteModal.targetId != null) {
                 const id = deleteModal.targetId;
@@ -1341,7 +1383,6 @@ function FilesContent() {
             const a = document.createElement('a');
             a.href = targetUrl;
             a.download = tokenRes.fileName || fileName;
-            a.target = '_blank';
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -1543,17 +1584,17 @@ function FilesContent() {
                                     onClick={() => setShowFolderMenu(!showFolderMenu)}
                                     className="flex items-center gap-1.5 px-2 py-1 -ml-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] cursor-pointer select-none transition"
                                 >
-                                    <span>Drive của tôi</span>
+                                    <span>Kho dữ liệu</span>
                                     <ChevronDown className="w-4 h-4 text-[#444746] dark:text-[#C4C7C5] shrink-0" />
                                 </button>
                             ) : (
                                 <div className="flex items-center gap-1 text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] min-w-0 flex-wrap">
                                     <button
                                         type="button"
-                                        onClick={() => navigateToFolder('all', 'Drive của tôi')}
+                                        onClick={() => navigateToFolder('all', 'Kho dữ liệu')}
                                         className="px-1.5 py-0.5 rounded-md text-[#444746] dark:text-[#C4C7C5] hover:text-[#1F1F1F] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/5 transition text-[18px]"
                                     >
-                                        Drive của tôi
+                                        Kho dữ liệu
                                     </button>
                                     {breadcrumbs.map((crumb, idx) => {
                                         const isLast = idx === breadcrumbs.length - 1;
@@ -1594,16 +1635,16 @@ function FilesContent() {
                             )}
 
                             {showFolderMenu && (
-                                <div className="absolute left-0 mt-1.5 w-56 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-gray-100 dark:border-slate-800 py-2 z-40 text-xs animate-in fade-in zoom-in-95 duration-100 divide-y divide-gray-100 dark:divide-slate-800">
-                                    <div className="py-1">
+                                <div className="absolute left-0 mt-1.5 w-56 bg-white dark:bg-slate-900 rounded-xl shadow-lg border border-gray-200 dark:border-slate-800 py-1.5 z-50 text-[13px] font-normal animate-in fade-in zoom-in-95 duration-100 divide-y divide-gray-100 dark:divide-slate-800">
+                                    <div className="py-0.5">
                                         <button
                                             onClick={() => {
                                                 setShowFolderMenu(false);
                                                 setShowCreateFolder(true);
                                             }}
-                                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-gray-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                                            className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                         >
-                                            <FolderPlus className="w-4 h-4 text-gray-500 dark:text-slate-400" />
+                                            <FolderPlus className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
                                             <span>Thư mục mới</span>
                                         </button>
                                         <button
@@ -1611,9 +1652,9 @@ function FilesContent() {
                                                 setShowFolderMenu(false);
                                                 setShowUploadFile(true);
                                             }}
-                                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-gray-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                                            className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                         >
-                                            <Upload className="w-4 h-4 text-blue-500" />
+                                            <Upload className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
                                             <span>Tải tệp lên</span>
                                         </button>
 
@@ -1629,9 +1670,9 @@ function FilesContent() {
                                                                     name: selectedFolderName,
                                                                 });
                                                             }}
-                                                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-gray-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                                                            className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                                         >
-                                                            <Edit3 className="w-4 h-4 text-amber-500" />
+                                                            <Edit3 className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
                                                             <span>Đổi tên thư mục</span>
                                                         </button>
                                                         <button
@@ -1643,9 +1684,9 @@ function FilesContent() {
                                                                     folderName: selectedFolderName,
                                                                 });
                                                             }}
-                                                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-gray-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                                                            className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                                         >
-                                                            <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                                                            <ShieldCheck className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
                                                             <span>Phân quyền (RBAC)</span>
                                                         </button>
                                                     </>
@@ -1655,9 +1696,9 @@ function FilesContent() {
                                                             setShowFolderMenu(false);
                                                             setShowRequestAccessModal(true);
                                                         }}
-                                                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-gray-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition cursor-pointer"
+                                                        className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                                     >
-                                                        <KeyRound className="w-4 h-4 text-purple-600" />
+                                                        <KeyRound className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
                                                         <span>Xin quyền truy cập</span>
                                                     </button>
                                                 )}
@@ -1665,15 +1706,15 @@ function FilesContent() {
                                         )}
                                     </div>
 
-                                    <div className="py-1">
+                                    <div className="py-0.5">
                                         <button
                                             onClick={() => {
                                                 setShowFolderMenu(false);
                                                 handleBatchReindex();
                                             }}
-                                            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-purple-700 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition cursor-pointer"
+                                            className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                         >
-                                            <Sparkles className="w-4 h-4 text-purple-600" />
+                                            <Sparkles className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
                                             <span>Batch Re-Index AI</span>
                                         </button>
                                     </div>
@@ -1769,16 +1810,12 @@ function FilesContent() {
                                 >
                                     <span>
                                         {filterType === 'all' && 'Loại'}
-                                        {filterType === 'folder' && 'Thư mục'}
-                                        {filterType === 'document' && 'Tài liệu'}
-                                        {filterType === 'spreadsheet' && 'Bảng tính'}
-                                        {filterType === 'presentation' && 'Bản trình bày'}
-                                        {filterType === 'photo' && 'Ảnh & hình ảnh'}
-                                        {filterType === 'pdf' && 'Tệp PDF'}
-                                        {filterType === 'video' && 'Video'}
-                                        {filterType === 'archive' && 'Tệp nén (zip)'}
-                                        {filterType === 'audio' && 'Âm thanh'}
-                                        {filterType === 'markdown' && 'Markdown'}
+                                        {filterType === 'document' && 'Word (.docx)'}
+                                        {filterType === 'spreadsheet' && 'Excel (.xlsx)'}
+                                        {filterType === 'presentation' && 'PowerPoint (.pptx)'}
+                                        {filterType === 'photo' && 'Hình ảnh'}
+                                        {filterType === 'pdf' && 'PDF'}
+                                        {filterType === 'markdown' && 'Văn bản & Markdown'}
                                     </span>
                                     {filterType !== 'all' ? (
                                         <span
@@ -1797,18 +1834,15 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'type' && (
-                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 max-h-84 overflow-y-auto text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 max-h-84 overflow-y-auto text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
                                             { key: 'all', label: 'Tất cả loại tệp', icon: <FileText className="w-4 h-4 text-gray-400" /> },
-                                            { key: 'document', label: 'Documents (Docs)', icon: <FileText className="w-4 h-4 text-blue-500" /> },
-                                            { key: 'spreadsheet', label: 'Spreadsheets (Sheets)', icon: <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> },
-                                            { key: 'presentation', label: 'Presentations (Slides)', icon: <FileBox className="w-4 h-4 text-amber-500" /> },
-                                            { key: 'pdf', label: 'PDFs', icon: <FileTypeIcon type="pdf" className="w-4 h-4" /> },
-                                            { key: 'photo', label: 'Photos & images', icon: <ImageIcon className="w-4 h-4 text-rose-500" /> },
-                                            { key: 'video', label: 'Videos', icon: <Film className="w-4 h-4 text-purple-500" /> },
-                                            { key: 'archive', label: 'Archives (zip)', icon: <FileArchive className="w-4 h-4 text-slate-500" /> },
-                                            { key: 'audio', label: 'Audio', icon: <Headphones className="w-4 h-4 text-red-500" /> },
-                                            { key: 'markdown', label: 'Markdown', icon: <FileCode className="w-4 h-4 text-sky-500" /> },
+                                            { key: 'pdf', label: 'Tài liệu PDF (.pdf)', icon: <FileTypeIcon type="pdf" className="w-4 h-4" /> },
+                                            { key: 'document', label: 'Tài liệu Word (.docx)', icon: <FileText className="w-4 h-4 text-blue-500" /> },
+                                            { key: 'spreadsheet', label: 'Bảng tính Excel (.xlsx)', icon: <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> },
+                                            { key: 'presentation', label: 'Trình chiếu (.pptx)', icon: <FileBox className="w-4 h-4 text-amber-500" /> },
+                                            { key: 'photo', label: 'Hình ảnh (.png, .jpg)', icon: <ImageIcon className="w-4 h-4 text-rose-500" /> },
+                                            { key: 'markdown', label: 'Văn bản & Markdown (.txt, .md)', icon: <FileCode className="w-4 h-4 text-sky-500" /> },
                                         ].map((opt) => (
                                             <button
                                                 key={opt.key}
@@ -2026,8 +2060,82 @@ function FilesContent() {
                                 )}
                             </div>
 
+                            {/* 5. Tag Filter Chip */}
+                            {uniqueTags.length > 0 && (
+                                <div className="relative">
+                                    <button
+                                        type="button"
+                                        onClick={() => setOpenFilterDropdown(openFilterDropdown === 'tag' ? null : 'tag')}
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
+                                            tagFilter !== 'all'
+                                                ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                                : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
+                                        }`}
+                                    >
+                                        <span className="truncate max-w-[120px]">
+                                            {tagFilter === 'all' ? 'Nhãn' : tagFilter}
+                                        </span>
+                                        {tagFilter !== 'all' ? (
+                                            <span
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setTagFilter('all');
+                                                }}
+                                                className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                                title="Xóa lọc nhãn"
+                                            >
+                                                <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                                            </span>
+                                        ) : (
+                                            <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-[#C4C7C5]" />
+                                        )}
+                                    </button>
+
+                                    {openFilterDropdown === 'tag' && (
+                                        <div className="absolute top-full left-0 mt-1 w-56 max-h-64 overflow-y-auto bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setTagFilter('all');
+                                                    setOpenFilterDropdown(null);
+                                                }}
+                                                className={`w-full flex items-center justify-between px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                                    tagFilter === 'all'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                                }`}
+                                            >
+                                                <span>Tất cả nhãn</span>
+                                                {tagFilter === 'all' && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
+                                            </button>
+                                            {uniqueTags.map((tg) => (
+                                                <button
+                                                    key={tg}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setTagFilter(tg);
+                                                        setOpenFilterDropdown(null);
+                                                    }}
+                                                    className={`w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                                        tagFilter === tg
+                                                            ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                            : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                                    }`}
+                                                >
+                                                    <span className="truncate">{tg}</span>
+                                                    <span className="flex items-center gap-1.5 shrink-0 text-[11px] text-[#747775]">
+                                                        <span>{tagCounts[tg] || 0}</span>
+                                                        {tagFilter === tg && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
+                                                    </span>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
                             {/* Reset filters shortcut button */}
-                            {(filterType !== 'all' || filterPeople !== 'all' || filterModified !== 'all' || filterSource !== 'all' || filterStarredOnly) && (
+                            {(filterType !== 'all' || filterPeople !== 'all' || filterModified !== 'all' || filterSource !== 'all' || filterStarredOnly || tagFilter !== 'all') && (
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -2036,6 +2144,7 @@ function FilesContent() {
                                         setFilterModified('all');
                                         setFilterSource('all');
                                         setFilterStarredOnly(false);
+                                        setTagFilter('all');
                                     }}
                                     className="text-[13px] text-[#0B57D0] dark:text-[#A8C7FA] hover:underline font-normal ml-1 cursor-pointer transition-colors"
                                 >
@@ -2527,18 +2636,18 @@ function FilesContent() {
                                                                         {file.name}
                                                                     </button>
                                                                     {file.tags && file.tags.length > 0 && (
-                                                                        <div className="flex items-center gap-1 shrink-0">
-                                                                            {file.tags.map((t) => (
-                                                                                <span
-                                                                                    key={t}
-                                                                                    className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border ${getTagColorClass(
-                                                                                        t
-                                                                                    )}`}
-                                                                                >
-                                                                                    #{t}
-                                                                                </span>
-                                                                            ))}
-                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                setEditingTagsFile(file);
+                                                                            }}
+                                                                            title={`Nhãn: ${file.tags.join(', ')}`}
+                                                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] font-normal text-[#5F6368] dark:text-slate-400 hover:bg-[#E8EEF7] dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+                                                                        >
+                                                                            <Tag className="w-3 h-3" />
+                                                                            <span>{file.tags.length}</span>
+                                                                        </button>
                                                                     )}
                                                                 </div>
                                                                 {selectedFolder === 'all' && file.folderId && (
@@ -3099,7 +3208,7 @@ function FilesContent() {
                                                     <div>
                                                         <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Địa điểm</p>
                                                         <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
-                                                            {selectedFolderName || 'Drive của tôi'}
+                                                            {selectedFolderName || 'Kho dữ liệu'}
                                                         </p>
                                                     </div>
                                                     <div>
@@ -3142,18 +3251,6 @@ function FilesContent() {
                                             <Folder className="w-6 h-6 fill-blue-500/20" />
                                             <span className="font-medium text-[12.5px]">{selectedFolderName}</span>
                                         </div>
-                                    )}
-
-                                    {/* Action Button: Khai thác dữ liệu AI */}
-                                    {effectiveDetailFile && (
-                                        <button
-                                            type="button"
-                                            onClick={() => setExtractModalFile(effectiveDetailFile)}
-                                            className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-medium transition cursor-pointer shadow-2xs"
-                                        >
-                                            <Sparkles className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-                                            <span>Khai thác & Bóc tách dữ liệu AI</span>
-                                        </button>
                                     )}
 
                                     {/* 2. Người có quyền truy cập (Who has access - theo dữ liệu thật từ DB) */}
@@ -3358,7 +3455,7 @@ function FilesContent() {
                                                             onClick={() => {
                                                                 navigateToFolder(
                                                                     effectiveDetailFile?.folderId || 'all',
-                                                                    effectiveDetailFile?.folderName || 'Drive của tôi'
+                                                                    effectiveDetailFile?.folderName || 'Kho dữ liệu'
                                                                 );
                                                             }}
                                                             className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-[#747775]/40 bg-white dark:bg-slate-800 text-[11px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700 transition cursor-pointer"
@@ -3368,7 +3465,7 @@ function FilesContent() {
                                                                 {(effectiveDetailFile?.folderId && folderPathMap.get(effectiveDetailFile.folderId.toString())) ||
                                                                     effectiveDetailFile?.folderName ||
                                                                     selectedFolderName ||
-                                                                    'Drive của tôi'}
+                                                                    'Kho dữ liệu'}
                                                             </span>
                                                         </button>
                                                     </div>
@@ -3808,11 +3905,75 @@ function FilesContent() {
                                 type="button"
                                 onClick={handleConfirmDelete}
                                 disabled={isDeletingItem}
-                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#D93025] hover:bg-[#B3261E] disabled:opacity-50 rounded-full transition cursor-pointer flex items-center gap-2"
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-50 rounded-full transition cursor-pointer flex items-center gap-2"
                             >
                                 {isDeletingItem && <RefreshCw className="w-4 h-4 animate-spin" />}
                                 <span>Chuyển vào thùng rác</span>
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* In-App File Preview Modal */}
+            {previewModal && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 sm:p-6"
+                    onClick={() => {
+                        if (previewModal.blobUrl) URL.revokeObjectURL(previewModal.blobUrl);
+                        setPreviewModal(null);
+                    }}
+                >
+                    <div
+                        className="w-full max-w-4xl h-[82vh] bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl border border-gray-200 dark:border-neutral-800 flex flex-col overflow-hidden"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between px-5 py-3 border-b border-gray-200 dark:border-neutral-800 shrink-0">
+                            <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] truncate pr-4">
+                                {previewModal.name}
+                            </h3>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => handleDownloadFile(previewModal.id, previewModal.name)}
+                                    className="h-8 px-3.5 rounded-full border border-[#747775]/40 hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 text-[12.5px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>Tải xuống</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        if (previewModal.blobUrl) URL.revokeObjectURL(previewModal.blobUrl);
+                                        setPreviewModal(null);
+                                    }}
+                                    className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-neutral-800 text-gray-500 cursor-pointer"
+                                    title="Đóng"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                        </div>
+                        <div className="flex-1 overflow-auto bg-[#F8FAFD] dark:bg-[#131314] p-4 flex items-center justify-center">
+                            {previewModal.textContent !== undefined ? (
+                                <pre className="w-full h-full overflow-auto bg-white dark:bg-[#1E1F20] border border-gray-200 dark:border-neutral-800 rounded-xl p-5 text-[13px] leading-relaxed text-[#1F1F1F] dark:text-neutral-200 whitespace-pre-wrap font-mono">
+                                    {previewModal.textContent}
+                                </pre>
+                            ) : previewModal.ext === 'pdf' && previewModal.blobUrl ? (
+                                <iframe
+                                    src={previewModal.blobUrl}
+                                    title={previewModal.name}
+                                    className="w-full h-full rounded-xl border border-gray-200 dark:border-neutral-800 bg-white"
+                                />
+                            ) : previewModal.blobUrl ? (
+                                <img
+                                    src={previewModal.blobUrl}
+                                    alt={previewModal.name}
+                                    className="max-w-full max-h-full object-contain rounded-xl shadow-sm"
+                                />
+                            ) : null}
                         </div>
                     </div>
                 </div>
