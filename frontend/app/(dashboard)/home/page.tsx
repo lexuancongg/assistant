@@ -2947,28 +2947,25 @@ export default function HomePage() {
 
             {/* RENAME FOLDER MODAL */}
             {renamingFolder && (
-                <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
-                    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 w-full max-w-md p-6">
-                        <h3 className="text-base font-bold text-gray-900 dark:text-slate-100 mb-2">
+                <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+                    <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_4px_24px_rgba(0,0,0,0.16)] border border-[#E0E2E0] dark:border-neutral-800 w-full max-w-[400px] p-6">
+                        <h3 className="text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] mb-4">
                             Đổi tên thư mục
                         </h3>
-                        <p className="text-xs text-gray-500 dark:text-slate-400 mb-4">
-                            Nhập tên mới cho thư mục:
-                        </p>
                         <form onSubmit={handleRenameFolderSubmit}>
                             <input
                                 type="text"
                                 autoFocus
                                 value={renameFolderName}
                                 onChange={(e) => setRenameFolderName(e.target.value)}
-                                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl focus:border-blue-500 focus:bg-white dark:focus:bg-slate-900 outline-none text-gray-900 dark:text-slate-100 transition"
+                                className="w-full px-3.5 py-2.5 text-[13.5px] font-normal bg-transparent border border-[#DADCE0] dark:border-neutral-700 rounded-xl focus:border-[#0B57D0] outline-none text-[#1F1F1F] dark:text-[#E3E3E3] transition"
                                 placeholder="Tên thư mục mới..."
                             />
-                            <div className="flex items-center justify-end gap-2.5 mt-5">
+                            <div className="flex items-center justify-end gap-2 mt-5">
                                 <button
                                     type="button"
                                     onClick={() => setRenamingFolder(null)}
-                                    className="px-4 py-2 text-xs font-medium text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer"
+                                    className="px-4 py-2 text-[13px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#EDF2FA] dark:hover:bg-slate-800 rounded-full transition cursor-pointer"
                                 >
                                     Hủy
                                 </button>
@@ -2979,9 +2976,9 @@ export default function HomePage() {
                                         !renameFolderName.trim() ||
                                         renameFolderName.trim() === renamingFolder.name
                                     }
-                                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                                    className="px-5 py-2 text-[13px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-50 disabled:cursor-not-allowed rounded-full transition cursor-pointer flex items-center gap-1.5"
                                 >
-                                    {isRenamingFolder && <RefreshCw className="w-3 h-3 animate-spin" />}
+                                    {isRenamingFolder && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                                     Lưu
                                 </button>
                             </div>
@@ -2992,37 +2989,34 @@ export default function HomePage() {
 
             {/* RENAME MODAL */}
             {renamingFile && (
-                <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
-                    <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-800 w-full max-w-md p-6">
-                        <h3 className="text-base font-bold text-gray-900 dark:text-slate-100 mb-2">
+                <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4 animate-in fade-in duration-150">
+                    <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_4px_24px_rgba(0,0,0,0.16)] border border-[#E0E2E0] dark:border-neutral-800 w-full max-w-[400px] p-6">
+                        <h3 className="text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3] mb-4">
                             Đổi tên tệp
                         </h3>
-                        <p className="text-xs text-gray-500 dark:text-slate-400 mb-4">
-                            Nhập tên mới cho tệp tin:
-                        </p>
                         <form onSubmit={handleRenameSubmit}>
                             <input
                                 type="text"
                                 autoFocus
                                 value={renameName}
                                 onChange={(e) => setRenameName(e.target.value)}
-                                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl focus:border-blue-500 focus:bg-white dark:focus:bg-slate-900 outline-none text-gray-900 dark:text-slate-100 transition"
+                                className="w-full px-3.5 py-2.5 text-[13.5px] font-normal bg-transparent border border-[#DADCE0] dark:border-neutral-700 rounded-xl focus:border-[#0B57D0] outline-none text-[#1F1F1F] dark:text-[#E3E3E3] transition"
                                 placeholder="Tên tệp mới..."
                             />
-                            <div className="flex items-center justify-end gap-2.5 mt-5">
+                            <div className="flex items-center justify-end gap-2 mt-5">
                                 <button
                                     type="button"
                                     onClick={() => setRenamingFile(null)}
-                                    className="px-4 py-2 text-xs font-medium text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer"
+                                    className="px-4 py-2 text-[13px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#EDF2FA] dark:hover:bg-slate-800 rounded-full transition cursor-pointer"
                                 >
                                     Hủy
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={isRenaming || !renameName.trim() || renameName.trim() === renamingFile.name}
-                                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                                    className="px-5 py-2 text-[13px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-50 disabled:cursor-not-allowed rounded-full transition cursor-pointer flex items-center gap-1.5"
                                 >
-                                    {isRenaming && <RefreshCw className="w-3 h-3 animate-spin" />}
+                                    {isRenaming && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                                     Lưu
                                 </button>
                             </div>

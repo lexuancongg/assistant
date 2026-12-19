@@ -43,24 +43,19 @@ export function CreateDepartmentModal({ onClose, onCreate }: CreateDepartmentMod
     };
 
     return (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
-            <div className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl overflow-hidden border border-gray-100 dark:border-neutral-800" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-neutral-800">
-                    <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 flex items-center justify-center">
-                            <Users className="w-4 h-4" />
-                        </div>
-                        <h3 className="text-[16px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">Tạo phòng ban mới</h3>
-                    </div>
-                    <button onClick={onClose} disabled={submitting} className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-neutral-800 text-gray-400 hover:text-gray-600 dark:hover:text-neutral-200 transition cursor-pointer">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 animate-in fade-in duration-150" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-[420px] bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_4px_24px_rgba(0,0,0,0.16)] overflow-hidden border border-[#E0E2E0] dark:border-neutral-800 p-6" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">Tạo phòng ban mới</h3>
+                    <button onClick={onClose} disabled={submitting} className="p-1.5 rounded-full hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 text-[#444746] dark:text-neutral-400 transition cursor-pointer">
                         <X className="w-4 h-4" />
                     </button>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
+                <form onSubmit={handleSubmit} className="flex flex-col gap-5">
                     <div>
                         <label className="text-[12.5px] font-normal text-[#444746] dark:text-neutral-300 block mb-1.5">
-                            Tên phòng ban <span className="text-red-500">*</span>
+                            Tên phòng ban
                         </label>
                         <input
                             autoFocus
@@ -68,26 +63,26 @@ export function CreateDepartmentModal({ onClose, onCreate }: CreateDepartmentMod
                             value={name}
                             onChange={(e) => setName(e.target.value)}
                             placeholder="Ví dụ: Phòng Kỹ thuật, Phòng Nhân sự..."
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-white dark:bg-[#282A2C] text-gray-900 dark:text-[#E3E3E3] text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 transition"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-[#DADCE0] dark:border-neutral-700 bg-transparent text-[#1F1F1F] dark:text-[#E3E3E3] text-[13.5px] font-normal outline-none focus:border-[#0B57D0] transition"
                             required
                         />
                     </div>
 
-                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100 dark:border-neutral-800">
+                    <div className="flex items-center justify-end gap-2">
                         <button
                             type="button"
                             onClick={onClose}
                             disabled={submitting}
-                            className="px-4 py-2 rounded-xl border border-gray-200 dark:border-neutral-700 text-sm font-medium text-gray-700 dark:text-neutral-300 hover:bg-gray-50 dark:hover:bg-neutral-800 transition disabled:opacity-50"
+                            className="px-4 py-2 rounded-full text-[13px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#EDF2FA] dark:hover:bg-slate-800 transition disabled:opacity-50 cursor-pointer"
                         >
                             Hủy
                         </button>
                         <button
                             type="submit"
                             disabled={!name.trim() || submitting}
-                            className="flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition disabled:opacity-50"
+                            className="flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-[13px] font-normal transition disabled:opacity-50 cursor-pointer"
                         >
-                            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                            {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                             {submitting ? 'Đang tạo...' : 'Tạo phòng ban'}
                         </button>
                     </div>
@@ -200,7 +195,7 @@ export function AddMemberModal({
                                     <ChevronDown className={`w-3.5 h-3.5 text-[#747775] transition-transform ${roleDropdownOpen ? 'rotate-180' : ''}`} />
                                 </button>
                                 {roleDropdownOpen && (
-                                    <div className="absolute right-0 mt-1.5 w-44 bg-white dark:bg-[#282A2C] rounded-2xl shadow-xl border border-gray-200 dark:border-slate-800 py-1.5 z-50">
+                                    <div className="absolute right-0 mt-1.5 w-44 bg-white dark:bg-[#282A2C] rounded-xl shadow-[0_2px_6px_2px_rgba(60,64,67,0.15)] border border-[#E0E2E0] dark:border-neutral-700 py-1.5 z-50">
                                         {(['Thành viên', 'Quản lý'] as DepartmentRole[]).map((roleOpt) => (
                                             <button
                                                 key={roleOpt}
@@ -373,24 +368,19 @@ export function RenameDepartmentModal({ department, onClose, onRename }: RenameD
     };
 
     return (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-[2px] px-4" onClick={() => !submitting && onClose()}>
-            <div className="w-full max-w-md bg-white dark:bg-[#1E1F20] rounded-2xl shadow-2xl overflow-hidden border border-gray-100 dark:border-neutral-800" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-neutral-800">
-                    <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-[#F0F4F9] dark:bg-slate-800 text-[#444746] dark:text-slate-300 flex items-center justify-center">
-                            <Pencil className="w-4 h-4" />
-                        </div>
-                        <h3 className="text-[16px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">Đổi tên phòng ban</h3>
-                    </div>
-                    <button onClick={onClose} disabled={submitting} className="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-neutral-800 text-gray-400 hover:text-gray-600 dark:hover:text-neutral-200 transition cursor-pointer">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 animate-in fade-in duration-150" onClick={() => !submitting && onClose()}>
+            <div className="w-full max-w-[420px] bg-white dark:bg-[#1E1F20] rounded-[24px] shadow-[0_4px_24px_rgba(0,0,0,0.16)] overflow-hidden border border-[#E0E2E0] dark:border-neutral-800 p-6" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-[18px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">Đổi tên phòng ban</h3>
+                    <button onClick={onClose} disabled={submitting} className="p-1.5 rounded-full hover:bg-[#F0F4F9] dark:hover:bg-neutral-800 text-[#444746] dark:text-neutral-400 transition cursor-pointer">
                         <X className="w-4 h-4" />
                     </button>
                 </div>
 
-                <form onSubmit={handleSubmit} className="p-6 flex flex-col gap-4">
+                <form onSubmit={handleSubmit} className="flex flex-col gap-5">
                     <div>
                         <label className="text-[12.5px] font-normal text-[#444746] dark:text-neutral-300 block mb-1.5">
-                            Tên phòng ban mới <span className="text-red-500">*</span>
+                            Tên phòng ban mới
                         </label>
                         <input
                             autoFocus
@@ -398,26 +388,26 @@ export function RenameDepartmentModal({ department, onClose, onRename }: RenameD
                             value={name}
                             onChange={(e) => setName(e.target.value)}
                             placeholder="Nhập tên phòng ban mới..."
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-neutral-700 bg-white dark:bg-[#282A2C] text-gray-900 dark:text-[#E3E3E3] text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:focus:ring-blue-900/40 transition"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-[#DADCE0] dark:border-neutral-700 bg-transparent text-[#1F1F1F] dark:text-[#E3E3E3] text-[13.5px] font-normal outline-none focus:border-[#0B57D0] transition"
                             required
                         />
                     </div>
 
-                    <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100 dark:border-neutral-800">
+                    <div className="flex items-center justify-end gap-2">
                         <button
                             type="button"
                             onClick={onClose}
                             disabled={submitting}
-                            className="px-4 py-2 rounded-xl text-sm font-medium text-gray-600 dark:text-neutral-300 hover:bg-gray-100 dark:hover:bg-neutral-800 transition"
+                            className="px-4 py-2 rounded-full text-[13px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#EDF2FA] dark:hover:bg-slate-800 transition cursor-pointer"
                         >
                             Hủy
                         </button>
                         <button
                             type="submit"
                             disabled={!name.trim() || submitting || name.trim() === department.name}
-                            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition cursor-pointer"
+                            className="flex items-center gap-1.5 px-5 py-2 rounded-full text-[13px] font-normal bg-[#0B57D0] text-white hover:bg-[#0842A0] disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
                         >
-                            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                            {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                             Lưu thay đổi
                         </button>
                     </div>

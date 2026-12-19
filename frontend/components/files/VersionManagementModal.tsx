@@ -161,7 +161,18 @@ export function VersionManagementModal({
                                                 )}
                                             </div>
                                             <p className="text-[12px] font-normal text-[#747775] dark:text-[#9AA0A6] truncate mt-0.5">
-                                                {v.uploadedByName || v.uploadedByEmail || 'Người dùng'} • {v.sizeFormatted || `${v.sizeBytes} B`} • {v.createdAt ? new Date(v.createdAt).toLocaleString('vi-VN') : ''}
+                                                {(() => {
+                                                    const raw = v.createdAt as any;
+                                                    let dateStr = '';
+                                                    if (Array.isArray(raw) && raw.length >= 3) {
+                                                        const d = new Date(raw[0], (raw[1] || 1) - 1, raw[2], raw[3] || 0, raw[4] || 0, raw[5] || 0);
+                                                        if (!isNaN(d.getTime())) dateStr = d.toLocaleString('vi-VN');
+                                                    } else if (raw) {
+                                                        const d = new Date(raw);
+                                                        if (!isNaN(d.getTime())) dateStr = d.toLocaleString('vi-VN');
+                                                    }
+                                                    return `${v.uploadedByName || v.uploadedByEmail || 'Người dùng'} • ${v.sizeFormatted || `${v.sizeBytes} B`}${dateStr ? ` • ${dateStr}` : ''}`;
+                                                })()}
                                             </p>
                                         </div>
                                     </div>

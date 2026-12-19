@@ -351,46 +351,43 @@ export default function AnalyticsPage() {
             <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-gray-100">
                     <div>
-                        <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                            <TrendingUp className="w-4 h-4 text-blue-600" />
-                            Biểu đồ Dự báo Tăng trưởng Dung lượng & Số lượng Tài liệu (AI Forecast)
+                        <h2 className="text-[14px] font-normal text-[#1F1F1F] flex items-center gap-2">
+                            <TrendingUp className="w-4 h-4 text-[#0B57D0]" />
+                            Dự báo tăng trưởng dung lượng &amp; số lượng tài liệu
                         </h2>
-                        <p className="text-xs text-gray-400 mt-0.5">
-                            Kết hợp chuỗi thời gian thực tế với thuật toán học máy Prophet để dự phóng dung lượng lưu trữ (MB) và số lượng file
-                        </p>
                     </div>
 
                     {/* Chart Mode Toggle */}
-                    <div className="flex items-center gap-2 bg-gray-100/80 p-1 rounded-xl text-xs font-medium self-start lg:self-auto">
+                    <div className="flex items-center gap-1 bg-[#F0F4F9] p-1 rounded-full text-[12px] font-normal self-start lg:self-auto">
                         <button
                             onClick={() => setChartMode('all')}
-                            className={`px-3 py-1 rounded-lg transition-all ${
+                            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
                                 chartMode === 'all'
-                                    ? 'bg-white text-gray-900 shadow-xs font-semibold'
-                                    : 'text-gray-500 hover:text-gray-700'
+                                    ? 'bg-white text-[#1F1F1F] shadow-xs'
+                                    : 'text-[#444746] hover:text-[#1F1F1F]'
                             }`}
                         >
-                            📊 Tổng hợp cả hai
+                            Tổng hợp
                         </button>
                         <button
                             onClick={() => setChartMode('size')}
-                            className={`px-3 py-1 rounded-lg transition-all ${
+                            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
                                 chartMode === 'size'
-                                    ? 'bg-white text-blue-600 shadow-xs font-semibold'
-                                    : 'text-gray-500 hover:text-gray-700'
+                                    ? 'bg-white text-[#0B57D0] shadow-xs'
+                                    : 'text-[#444746] hover:text-[#1F1F1F]'
                             }`}
                         >
-                            💾 Dung lượng (MB)
+                            Dung lượng (MB)
                         </button>
                         <button
                             onClick={() => setChartMode('count')}
-                            className={`px-3 py-1 rounded-lg transition-all ${
+                            className={`px-3 py-1 rounded-full transition-all cursor-pointer ${
                                 chartMode === 'count'
-                                    ? 'bg-white text-purple-600 shadow-xs font-semibold'
-                                    : 'text-gray-500 hover:text-gray-700'
+                                    ? 'bg-white text-[#0B57D0] shadow-xs'
+                                    : 'text-[#444746] hover:text-[#1F1F1F]'
                             }`}
                         >
-                            📄 Số lượng (File)
+                            Số lượng (Tệp)
                         </button>
                     </div>
                 </div>
@@ -583,16 +580,13 @@ export default function AnalyticsPage() {
             {/* Bottom Grid: 2 Charts */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {/* Format Distribution */}
-                <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between">
-                    <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-gray-100">
-                        <div>
-                            <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                                <PieIcon className="w-4 h-4 text-blue-600" />
-                                Phân loại theo Định dạng Tài liệu
-                            </h2>
-                            <p className="text-xs text-gray-400 mt-0.5">Tỷ trọng các loại tệp (PDF, DOCX, XLSX, CSV...)</p>
-                        </div>
-                        <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-lg">
+                <div className="bg-white rounded-2xl border border-[#E0E0E0] p-5 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-[#F0F0F0]">
+                        <h2 className="text-[14px] font-normal text-[#1F1F1F] flex items-center gap-2">
+                            <PieIcon className="w-4 h-4 text-[#0B57D0]" />
+                            Phân loại theo định dạng
+                        </h2>
+                        <span className="text-[12px] font-normal text-[#0B57D0] bg-[#EDF2FA] px-2.5 py-0.5 rounded-full">
                             {totalFormatFiles} tệp
                         </span>
                     </div>
@@ -631,8 +625,8 @@ export default function AnalyticsPage() {
                             </ResponsiveContainer>
                             {/* Center label inside donut */}
                             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                                <span className="text-2xl font-black text-gray-900 leading-none">{totalFormatFiles}</span>
-                                <span className="text-[10px] font-semibold text-gray-400 mt-1 uppercase tracking-wider">Tài liệu</span>
+                                <span className="text-2xl font-normal text-[#1F1F1F] leading-none tabular-nums">{totalFormatFiles}</span>
+                                <span className="text-[11px] font-normal text-[#747775] mt-1">Tài liệu</span>
                             </div>
                         </div>
 
@@ -642,17 +636,17 @@ export default function AnalyticsPage() {
                                 const conf = FORMAT_COLOR_MAP[f.name] || { bg: 'bg-gray-50', text: 'text-gray-700', hex: COLORS[idx % COLORS.length] };
                                 const pct = totalFormatFiles > 0 ? Math.round((f.value / totalFormatFiles) * 100) : 0;
                                 return (
-                                    <div key={f.name} className="flex items-center justify-between text-xs group hover:bg-gray-50/80 p-1 rounded-lg transition-colors">
+                                    <div key={f.name} className="flex items-center justify-between text-xs group hover:bg-[#F8FAFD] p-1 rounded-lg transition-colors">
                                         <div className="flex items-center gap-2 min-w-0">
                                             <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: conf.hex }}></span>
-                                            <span className="font-semibold text-gray-800 uppercase">{f.name}</span>
+                                            <span className="font-normal text-[#1F1F1F] uppercase">{f.name}</span>
                                         </div>
                                         <div className="flex items-center gap-3 shrink-0">
                                             <div className="w-16 h-1.5 bg-gray-100 rounded-full overflow-hidden hidden sm:block">
                                                 <div className="h-full rounded-full transition-all duration-500" style={{ width: `${pct}%`, backgroundColor: conf.hex }}></div>
                                             </div>
-                                            <span className="text-gray-500 font-medium w-12 text-right">{f.value} file</span>
-                                            <span className="font-bold text-gray-900 w-9 text-right font-mono">{pct}%</span>
+                                            <span className="text-[#747775] font-normal w-12 text-right">{f.value} tệp</span>
+                                            <span className="font-normal text-[#1F1F1F] w-9 text-right tabular-nums">{pct}%</span>
                                         </div>
                                     </div>
                                 );
@@ -662,16 +656,13 @@ export default function AnalyticsPage() {
                 </div>
 
                 {/* Department Distribution (Horizontal Bar Chart) */}
-                <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs flex flex-col justify-between">
-                    <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-gray-100">
-                        <div>
-                            <h2 className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                                <BarChart3 className="w-4 h-4 text-indigo-600" />
-                                Mật độ Tài liệu theo Phòng ban
-                            </h2>
-                            <p className="text-xs text-gray-400 mt-0.5">Số lượng tài liệu số hóa theo đơn vị quản lý</p>
-                        </div>
-                        <span className="text-xs font-semibold text-indigo-600 bg-indigo-50 px-2.5 py-1 rounded-lg">
+                <div className="bg-white rounded-2xl border border-[#E0E0E0] p-5 flex flex-col justify-between">
+                    <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-[#F0F0F0]">
+                        <h2 className="text-[14px] font-normal text-[#1F1F1F] flex items-center gap-2">
+                            <BarChart3 className="w-4 h-4 text-[#0B57D0]" />
+                            Mật độ tài liệu theo phòng ban
+                        </h2>
+                        <span className="text-[12px] font-normal text-[#0B57D0] bg-[#EDF2FA] px-2.5 py-0.5 rounded-full">
                             {departmentDistribution.length} phòng ban
                         </span>
                     </div>
