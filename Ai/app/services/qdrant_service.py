@@ -218,13 +218,16 @@ class QdrantService:
                 with_payload=True,
                 with_vectors=False
             )
+            diagrams_root = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "storage", "diagrams"))
             for record in records:
                 if record.payload:
                     img_path = record.payload.get("image_path")
                     if img_path and os.path.exists(img_path):
                         try:
-                            os.remove(img_path)
-                            logger.info("Đã xóa file ảnh sơ đồ dọn dẹp đĩa: %s", img_path)
+                            abs_img = os.path.abspath(img_path)
+                            if os.path.commonpath([abs_img, diagrams_root]) == diagrams_root:
+                                os.remove(abs_img)
+                                logger.info("Đã xóa file ảnh sơ đồ dọn dẹp đĩa: %s", abs_img)
                         except Exception as rm_err:
                             logger.warning("Không thể xóa file ảnh %s: %s", img_path, rm_err)
         except Exception as sc_err:
@@ -241,3 +244,187 @@ class QdrantService:
             collection_name=COLLECTION_NAME,
             points_selector=selector,
         )
+
+    def get_document_full_text(self, document_id: Any, max_chars: int = 45000) -> str:
+        """
+        Truy xuất toàn bộ các đoạn văn bản (chunks) đã lập chỉ mục của một tài liệu từ Qdrant,
+        sắp xếp đúng thứ tự chunk_index. Nếu tài liệu quá dài (> max_chars), lấy mẫu đồng đều
+        từ đầu đến cuối tài liệu để không bỏ sót các phần giữa/cuối (ví dụ các học kỳ sau).
+        """
+        if document_id is None:
+            return ""
+        should_conds = [FieldCondition(key="document_id", match=MatchValue(value=str(document_id)))]
+        try:
+            should_conds.append(FieldCondition(key="document_id", match=MatchValue(value=int(document_id))))
+        except (ValueError, TypeError):
+            pass
+
+        filter_condition = Filter(should=should_conds)
+        all_chunks: List[tuple[int, str]] = []
+        offset = None
+        try:
+            while len(all_chunks) < 1500:
+                records, next_offset = self.client.scroll(
+                    collection_name=COLLECTION_NAME,
+                    scroll_filter=filter_condition,
+                    limit=200,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                if not records:
+                    break
+                for rec in records:
+                    payload = rec.payload or {}
+                    text = str(payload.get("text") or "").strip()
+                    if not text:
+                        continue
+                    c_idx = payload.get("chunk_index")
+                    try:
+                        sort_key = int(c_idx)
+                    except (ValueError, TypeError):
+                        sort_key = len(all_chunks)
+                    all_chunks.append((sort_key, text))
+                if next_offset is None:
+                    break
+                offset = next_offset
+        except Exception as exc:
+            logger.warning("Không thể đọc full text từ Qdrant cho document_id=%s: %s", document_id, exc)
+            return ""
+
+        if not all_chunks:
+            return ""
+
+        all_chunks.sort(key=lambda x: x[0])
+        ordered_texts = [t for _, t in all_chunks]
+        joined = "\n\n".join(ordered_texts)
+        if len(joined) <= max_chars:
+            return joined
+
+        # Tài liệu rất dài: lấy mẫu đồng đều theo chỉ số để bao phủ trọn vẹn từ đầu đến cuối
+        n = len(ordered_texts)
+        avg_len = max(1, len(joined) // n)
+        target_chunks = max(10, min(n, max_chars // avg_len))
+        step = n / target_chunks
+        sampled = []
+        total = 0
+        for i in range(target_chunks):
+            idx = min(n - 1, int(i * step))
+            chunk_t = ordered_texts[idx]
+            if total + len(chunk_t) > max_chars:
+                break
+            sampled.append(chunk_t)
+            total += len(chunk_t) + 2
+        return "\n\n".join(sampled)
+
+    def resolve_chunk_page_number(self, document_id: Any, chunk_index: Any) -> Optional[int]:
+        """Suy luận chính xác số trang PDF của 1 chunk dựa theo mốc 'TRANG N' của các chunk trước đó."""
+        if document_id is None or chunk_index is None:
+            return None
+        try:
+            target_idx = int(chunk_index)
+        except (ValueError, TypeError):
+            return None
+
+        import re
+        if not hasattr(self, "_page_map_cache"):
+            self._page_map_cache: Dict[str, Dict[int, int]] = {}
+
+        doc_key = str(document_id)
+        if doc_key not in self._page_map_cache:
+            should_conds = [FieldCondition(key="document_id", match=MatchValue(value=doc_key))]
+            try:
+                should_conds.append(FieldCondition(key="document_id", match=MatchValue(value=int(document_id))))
+            except (ValueError, TypeError):
+                pass
+
+            rows: List[tuple[int, Optional[int], str]] = []
+            offset = None
+            try:
+                while len(rows) < 1500:
+                    records, next_offset = self.client.scroll(
+                        collection_name=COLLECTION_NAME,
+                        scroll_filter=Filter(should=should_conds),
+                        limit=200,
+                        offset=offset,
+                        with_payload=True,
+                        with_vectors=False,
+                    )
+                    if not records:
+                        break
+                    for rec in records:
+                        pl = rec.payload or {}
+                        ci = pl.get("chunk_index")
+                        if ci is None:
+                            continue
+                        try:
+                            ci_int = int(ci)
+                        except (ValueError, TypeError):
+                            continue
+                        pn = pl.get("page_number")
+                        pn_int = int(pn) if isinstance(pn, (int, float)) and int(pn) > 0 else None
+                        rows.append((ci_int, pn_int, str(pl.get("text") or "")))
+                    if next_offset is None:
+                        break
+                    offset = next_offset
+            except Exception:
+                return None
+
+            rows.sort(key=lambda r: r[0])
+            page_map: Dict[int, int] = {}
+            current_page = 1
+            marker_re = re.compile(r"(?:TRANG|Trang|page)\s*[:#-]?\s*(\d{1,3})")
+            for ci_int, pn_int, txt in rows:
+                if pn_int and pn_int >= current_page:
+                    current_page = pn_int
+                else:
+                    found = [int(m) for m in marker_re.findall(txt) if 1 <= int(m) <= 500]
+                    if found:
+                        best_p = max(found)
+                        if best_p >= current_page:
+                            current_page = best_p
+                page_map[ci_int] = current_page
+            self._page_map_cache[doc_key] = page_map
+
+        return self._page_map_cache.get(doc_key, {}).get(target_idx)
+
+    def get_chunk_by_index(self, document_id: Any, chunk_index: int) -> Optional[Dict[str, Any]]:
+        """Lấy trực tiếp 1 chunk liền kề theo (document_id, chunk_index) để mở rộng ngữ cảnh bảng/trang bị cắt đôi."""
+        if document_id is None or chunk_index < 0:
+            return None
+        doc_key = str(document_id)
+        should_doc = [FieldCondition(key="document_id", match=MatchValue(value=doc_key))]
+        try:
+            should_doc.append(FieldCondition(key="document_id", match=MatchValue(value=int(document_id))))
+        except (ValueError, TypeError):
+            pass
+
+        flt = Filter(
+            must=[
+                Filter(should=should_doc),
+                FieldCondition(key="chunk_index", match=MatchValue(value=int(chunk_index))),
+            ]
+        )
+        try:
+            records, _ = self.client.scroll(
+                collection_name=COLLECTION_NAME,
+                scroll_filter=flt,
+                limit=1,
+                with_payload=True,
+                with_vectors=False,
+            )
+            if not records:
+                return None
+            rec = records[0]
+            pl = rec.payload or {}
+            return {
+                "id": str(rec.id),
+                "text": str(pl.get("text") or ""),
+                "document_id": pl.get("document_id"),
+                "chunk_index": pl.get("chunk_index"),
+                "page_number": pl.get("page_number"),
+                "image_path": pl.get("image_path"),
+                "score": 0.0,
+            }
+        except Exception:
+            return None

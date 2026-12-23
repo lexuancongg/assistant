@@ -172,6 +172,23 @@ public class AIServiceClient {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    public java.util.Map<String, Object> postEvidenceHighlight(Object payload) {
+        try {
+            return restClient.post()
+                    .uri(aiServiceUrl + "/api/v1/evidence/highlight-pdf")
+                    .header("X-Internal-Secret", internalAiSecret)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(java.util.Map.class);
+        } catch (RestClientException e) {
+            log.warn("Call AI evidence highlight failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
     public void deleteDocument(Long documentId) {
         if (documentId == null) return;
         try {
@@ -189,6 +206,10 @@ public class AIServiceClient {
         deleteDirectlyFromQdrant(documentId);
     }
 
+    private static final java.net.http.HttpClient QDRANT_HTTP_CLIENT = java.net.http.HttpClient.newBuilder()
+            .connectTimeout(java.time.Duration.ofMillis(1000))
+            .build();
+
     private void deleteDirectlyFromQdrant(Long documentId) {
         try {
             String qdrantUrl = qdrantBaseUrl.replaceAll("/+$", "") + "/collections/documents/points/delete";
@@ -196,9 +217,6 @@ public class AIServiceClient {
                     "{\"filter\":{\"should\":[{\"key\":\"document_id\",\"match\":{\"value\":\"%d\"}},{\"key\":\"document_id\",\"match\":{\"value\":%d}}]}}",
                     documentId, documentId
             );
-            java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
-                    .connectTimeout(java.time.Duration.ofMillis(1000))
-                    .build();
             var requestBuilder = java.net.http.HttpRequest.newBuilder()
                     .uri(java.net.URI.create(qdrantUrl))
                     .header("Content-Type", "application/json")
@@ -209,7 +227,7 @@ public class AIServiceClient {
                 requestBuilder.header("api-key", qdrantApiKey);
             }
 
-            java.net.http.HttpResponse<String> response = client.send(requestBuilder.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            java.net.http.HttpResponse<String> response = QDRANT_HTTP_CLIENT.send(requestBuilder.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 200) {
                 log.info("Directly deleted Qdrant vectors for document {}: {}", documentId, response.body());
             } else {

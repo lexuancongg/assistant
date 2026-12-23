@@ -350,9 +350,18 @@ public class FileManagementService {
         String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename().trim() : "document.pdf";
         String ext = extractExtension(originalFilename);
 
-        // Kiểm tra trùng tên file trong cùng một thư mục cha
+        // Kiểm tra trùng tên file trong cùng một thư mục cha & hạn mức dung lượng lưu trữ của công ty
         Long companyId = company != null ? company.getId() : null;
         if (companyId != null) {
+            Integer quotaGb = company.getStorageQuotaGb();
+            if (quotaGb != null && quotaGb > 0) {
+                long quotaBytes = quotaGb.longValue() * 1024L * 1024L * 1024L;
+                long usedBytes = fileItemRepository.sumSizeByCompanyId(companyId);
+                if (usedBytes + file.getSize() > quotaBytes) {
+                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                            String.format("Dung lượng lưu trữ của công ty đã vượt hạn mức (%d GB). Vui lòng dọn thùng rác hoặc nâng cấp hạn mức.", quotaGb));
+                }
+            }
             boolean duplicate = (folder != null)
                     ? fileItemRepository.existsByCompanyIdAndFolderIdAndNameIgnoreCaseAndDeletedAtIsNull(companyId, folder.getId(), originalFilename)
                     : fileItemRepository.existsByCompanyIdAndFolderIsNullAndNameIgnoreCaseAndDeletedAtIsNull(companyId, originalFilename);
@@ -634,12 +643,25 @@ public class FileManagementService {
         org.springframework.transaction.support.TransactionTemplate txTemplate =
                 new org.springframework.transaction.support.TransactionTemplate(transactionManager);
         txTemplate.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        int successCount = 0;
+        int failCount = 0;
+        RuntimeException lastError = null;
         for (Long id : ids) {
             try {
                 txTemplate.executeWithoutResult(status -> deletePermanently(id));
-            } catch (Exception e) {
+                successCount++;
+            } catch (RuntimeException e) {
+                failCount++;
+                lastError = e;
                 log.warn("Failed to permanently delete file {}: {}", id, e.getMessage());
             }
+        }
+        if (failCount > 0) {
+            if (successCount == 0 && lastError != null) {
+                throw lastError;
+            }
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    String.format("Đã xóa vĩnh viễn %d tệp, nhưng %d tệp không đủ quyền hoặc không thể xóa", successCount, failCount));
         }
     }
 
@@ -648,12 +670,25 @@ public class FileManagementService {
         org.springframework.transaction.support.TransactionTemplate txTemplate =
                 new org.springframework.transaction.support.TransactionTemplate(transactionManager);
         txTemplate.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        int successCount = 0;
+        int failCount = 0;
+        RuntimeException lastError = null;
         for (Long id : ids) {
             try {
                 txTemplate.executeWithoutResult(status -> restore(id));
-            } catch (Exception e) {
+                successCount++;
+            } catch (RuntimeException e) {
+                failCount++;
+                lastError = e;
                 log.warn("Failed to restore file {}: {}", id, e.getMessage());
             }
+        }
+        if (failCount > 0) {
+            if (successCount == 0 && lastError != null) {
+                throw lastError;
+            }
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    String.format("Đã khôi phục %d tệp, nhưng %d tệp không đủ quyền hoặc không thể khôi phục", successCount, failCount));
         }
     }
 
@@ -839,7 +874,7 @@ public class FileManagementService {
         }
 
         if (file.getThumbnailPath() == null || file.getThumbnailPath().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Chưa có ảnh thumbnail cho tài liệu này");
+            return ResponseEntity.noContent().build();
         }
 
         try {
@@ -850,7 +885,7 @@ public class FileManagementService {
                     .body(bytes);
         } catch (Exception e) {
             log.warn("Cannot download thumbnail for file {}: {}", id, e.getMessage());
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy ảnh thumbnail");
+            return ResponseEntity.noContent().build();
         }
     }
 
@@ -886,13 +921,19 @@ public class FileManagementService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền chỉnh sửa thẻ của tài liệu này");
         }
         file.getTags().clear();
+        fileItemRepository.flush();
         if (tags != null) {
+            Set<String> seenTags = new HashSet<>();
             for (String t : tags) {
                 if (t != null && !t.isBlank()) {
-                    FileTag ft = new FileTag();
-                    ft.setFile(file);
-                    ft.setTag(t.trim());
-                    file.getTags().add(ft);
+                    String cleaned = t.trim();
+                    if (cleaned.length() > 100) cleaned = cleaned.substring(0, 100);
+                    if (seenTags.add(cleaned.toLowerCase())) {
+                        FileTag ft = new FileTag();
+                        ft.setFile(file);
+                        ft.setTag(cleaned);
+                        file.getTags().add(ft);
+                    }
                 }
             }
         }
@@ -930,8 +971,11 @@ public class FileManagementService {
         if (!canUserModifyFile(file, currentUser)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thay đổi phạm vi hiển thị tài liệu này");
         }
+        if (visibilityStr == null || visibilityStr.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Phạm vi hiển thị không được để trống");
+        }
         try {
-            FileVisibility vis = FileVisibility.valueOf(visibilityStr.toUpperCase());
+            FileVisibility vis = FileVisibility.valueOf(visibilityStr.trim().toUpperCase());
             file.setVisibility(vis);
         } catch (IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid visibility value: " + visibilityStr);
@@ -976,15 +1020,47 @@ public class FileManagementService {
                     .toUriString();
         } catch (Exception ignored) {}
 
+        String directPublicUrl = (file.getStoragePath() != null
+                && (file.getStoragePath().startsWith("http://") || file.getStoragePath().startsWith("https://")))
+                ? file.getStoragePath()
+                : null;
+
         String finalUrl = (presignedUrl != null && !presignedUrl.isBlank())
                 ? presignedUrl
-                : fallbackStreamUrl;
+                : (directPublicUrl != null ? directPublicUrl : fallbackStreamUrl);
 
         return Map.of(
                 "url", finalUrl,
                 "fileType", file.getFileType() != null ? file.getFileType().toLowerCase() : "pdf",
                 "fileName", file.getName() != null ? file.getName() : "document"
         );
+    }
+
+    public Map<String, Object> highlightPdfEvidence(Long id, Integer pageHint, List<String> terms, String snippet) {
+        FileItem file = getOrThrow(id);
+        requireNotDeleted(file);
+        User currentUser = requireAuthenticatedUser();
+        if (!hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
+        }
+        String storagePath = file.getStoragePath();
+        if (storagePath == null || storagePath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Tệp không có đường dẫn lưu trữ");
+        }
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("filePath", storagePath);
+        payload.put("pageHint", pageHint != null ? pageHint : 1);
+        payload.put("terms", terms != null ? terms : List.of());
+        if (snippet != null && !snippet.isBlank()) {
+            payload.put("snippet", snippet);
+        }
+
+        Map<String, Object> res = aiServiceClient.postEvidenceHighlight(payload);
+        if (res == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Không thể định vị trang bằng chứng PDF");
+        }
+        return res;
     }
 
     public ResponseEntity<?> streamFile(Long id) {
@@ -1120,11 +1196,31 @@ public class FileManagementService {
         fileItem.setStoragePath(filePathS3);
         fileItem.setSizeBytes(file.getSize());
         fileItem.setCurrentVersionId(newVersion.getId());
+        fileItem.setAiIndexed(false);
         fileItem.setUpdatedAt(Instant.now());
         fileItem = fileItemRepository.save(fileItem);
 
-        // Kích hoạt lại AI async indexing cho nội dung phiên bản mới
-        aiService.processAsync(fileItem.getId(), filePathS3);
+        // Xóa vector cũ & kích hoạt lại AI async indexing sau khi transaction commit
+        final Long savedFileId = fileItem.getId();
+        final String savedStoragePath = filePathS3;
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            try {
+                                aiService.deleteDocument(savedFileId);
+                            } catch (Exception ex) {
+                                log.warn("Failed to delete old AI vectors for file {}: {}", savedFileId, ex.getMessage());
+                            }
+                            aiService.processAsync(savedFileId, savedStoragePath);
+                        }
+                    }
+            );
+        } else {
+            aiService.deleteDocument(savedFileId);
+            aiService.processAsync(savedFileId, savedStoragePath);
+        }
 
         activityLogManagementService.logActivity(
                 fileItem.getCompany(),
@@ -1631,7 +1727,16 @@ public class FileManagementService {
                         return checkLevel(deptFolderPerm.get().getLevel(), requiredLevel);
                     }
                 }
-                if (curr.getDefaultDepartment() != null && user.getDepartment() != null
+                if ("COMPANY_WIDE".equalsIgnoreCase(curr.getAccessScope())
+                        && (curr.getCompany() == null || user.getCompany() == null
+                            || curr.getCompany().getId().equals(user.getCompany().getId()))) {
+                    PermissionLevel folderGeneral = curr.getGeneralRole() != null ? curr.getGeneralRole() : PermissionLevel.VIEWER;
+                    if (checkLevel(folderGeneral, requiredLevel)) {
+                        return true;
+                    }
+                }
+                if (!"RESTRICTED".equalsIgnoreCase(curr.getAccessScope())
+                        && curr.getDefaultDepartment() != null && user.getDepartment() != null
                         && curr.getDefaultDepartment().getId().equals(user.getDepartment().getId())
                         && requiredLevel == PermissionLevel.VIEWER) {
                     return true;
@@ -1640,8 +1745,12 @@ public class FileManagementService {
             }
         }
 
-        // Nếu cùng phòng ban sở hữu file thì chỉ cho phép xem (VIEWER), không tự động cấp EDITOR
+        // Nếu file KHÔNG đặt RESTRICTED (và thư mục chứa nó cũng không RESTRICTED) và cùng phòng ban sở hữu file thì cho phép xem (VIEWER)
+        boolean parentFolderRestricted = file.getFolder() != null
+                && "RESTRICTED".equalsIgnoreCase(file.getFolder().getAccessScope());
         if (requiredLevel == PermissionLevel.VIEWER
+                && file.getVisibility() != FileVisibility.RESTRICTED
+                && !parentFolderRestricted
                 && file.getOwnerDepartment() != null && user.getDepartment() != null
                 && file.getOwnerDepartment().getId().equals(user.getDepartment().getId())) {
             return true;
@@ -1656,14 +1765,17 @@ public class FileManagementService {
 
     /**
      * Kiểm tra xem User có quyền DI CHUYỂN file này không:
-     * - Quản trị viên (ADMIN)
+     * - Quản trị viên (ADMIN) cùng tổ chức
      * - Chính chủ người tải lên / sở hữu file (OWNER/Uploader)
-     * - Người được cấp quyền EDITOR đích danh trực tiếp trên file
-     * - Người tạo thư mục hoặc có quyền EDITOR trên thư mục nguồn chứa file
-     * Nhân viên thông thường chỉ có quyền xem (VIEWER) hoặc cùng phòng ban TUYỆT ĐỐI không thể di chuyển file của người khác.
+     * - Người được cấp quyền EDITOR đích danh trực tiếp trên file (không bị DENY và file không phải PRIVATE)
+     * - Người có quyền EDITOR trên thư mục nguồn chứa file (khi file không phải PRIVATE và không bị DENY)
      */
     public boolean canUserMoveFile(FileItem file, User user) {
         if (file == null || user == null) return false;
+        if (file.getCompany() != null && user.getCompany() != null
+                && !file.getCompany().getId().equals(user.getCompany().getId())) {
+            return false;
+        }
         if (user.getRole() == UserRole.ADMIN) {
             return true;
         }
@@ -1673,8 +1785,23 @@ public class FileManagementService {
             return true;
         }
 
-        // 2. Quyền EDITOR trực tiếp trên file được gán đích danh cho User
+        // File riêng tư chỉ chủ sở hữu hoặc Admin mới được di chuyển
+        if (file.getVisibility() == FileVisibility.PRIVATE) {
+            return false;
+        }
+
+        // Kiểm tra DENY đích danh trên file
         List<FilePermission> permissions = filePermissionRepository.findByFileId(file.getId());
+        boolean isExplicitlyDenied = permissions.stream().anyMatch(p ->
+                p.getSubjectType() == PermissionSubjectType.USER
+                && user.getId().equals(p.getSubjectId())
+                && p.getLevel() == PermissionLevel.DENY
+        );
+        if (isExplicitlyDenied) {
+            return false;
+        }
+
+        // 2. Quyền EDITOR trực tiếp trên file được gán đích danh cho User
         boolean hasDirectUserEditor = permissions.stream().anyMatch(p ->
                 p.getSubjectType() == PermissionSubjectType.USER
                 && user.getId().equals(p.getSubjectId())
@@ -1684,8 +1811,10 @@ public class FileManagementService {
             return true;
         }
 
-        // 3. Quyền quản lý trên thư mục nguồn chứa file
-        if (file.getFolder() != null && folderService.canUploadToFolder(user, file.getFolder())) {
+        // 3. Quyền quản lý trên thư mục nguồn chứa file (chỉ khi file không bị RESTRICTED)
+        if (file.getVisibility() != FileVisibility.RESTRICTED
+                && file.getFolder() != null
+                && folderService.canUploadToFolder(user, file.getFolder())) {
             return true;
         }
 
@@ -1830,7 +1959,7 @@ public class FileManagementService {
         copy.setUploadedBy(currentUser != null ? currentUser : original.getUploadedBy());
         copy.setVisibility(original.getVisibility());
         copy.setAiIndexed(false);
-        copy.setThumbnailPath(original.getThumbnailPath());
+        copy.setThumbnailPath(null);
         copy.setStoragePath(newStoragePath);
         copy.setCreatedAt(Instant.now());
         copy.setUpdatedAt(Instant.now());
@@ -1923,13 +2052,14 @@ public class FileManagementService {
     @Transactional
     public Map<String, Object> getOnlyOfficeConfig(Long id) {
         FileItem file = getOrThrow(id);
+        requireNotDeleted(file);
         User currentUser = getAuthenticatedUser();
         if (currentUser == null || !hasFileAccess(file, currentUser, PermissionLevel.VIEWER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền xem tài liệu này");
         }
         recordUserFileView(currentUser, file);
 
-        boolean canEdit = currentUser == null || hasFileAccess(file, currentUser, PermissionLevel.EDITOR);
+        boolean canEdit = hasFileAccess(file, currentUser, PermissionLevel.EDITOR);
 
         String ext = file.getFileType() != null ? file.getFileType().toLowerCase() : "docx";
         String docType = "word";
@@ -1951,7 +2081,7 @@ public class FileManagementService {
         permissions.put("print", true);
         permissions.put("review", canEdit);
         permissions.put("comment", canEdit);
-        permissions.put("fillForms", true);
+        permissions.put("fillForms", canEdit);
         permissions.put("modifyFilter", canEdit);
         permissions.put("modifyContentControl", canEdit);
 
@@ -2119,7 +2249,7 @@ public class FileManagementService {
                             v.setVersionNo(1);
                             v.setStoragePath(newStoragePath);
                             v.setSizeBytes((long) bytes.length);
-                            v.setUploadedBy(file.getUploadedBy());
+                            v.setUploadedBy(editorUser != null ? editorUser : file.getUploadedBy());
                             v.setCreatedAt(Instant.now());
                             v = fileVersionRepository.save(v);
                             file.setCurrentVersionId(v.getId());
@@ -2159,7 +2289,7 @@ public class FileManagementService {
                         v.setVersionNo(nextVersionNo);
                         v.setStoragePath(newStoragePath);
                         v.setSizeBytes((long) bytes.length);
-                        v.setUploadedBy(file.getUploadedBy());
+                        v.setUploadedBy(editorUser != null ? editorUser : file.getUploadedBy());
                         v.setCreatedAt(Instant.now());
                         v = fileVersionRepository.save(v);
 
@@ -2198,5 +2328,105 @@ public class FileManagementService {
         }
 
         return Map.of("error", 0);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> hybridSearch(String query) {
+        String trimmed = query != null ? query.trim() : "";
+        if (trimmed.length() < 2) {
+            return List.of();
+        }
+        User currentUser = requireAuthenticatedUser();
+        Long companyId = currentUser.getCompany() != null ? currentUser.getCompany().getId() : null;
+
+        List<FileItem> allActive = fileItemRepository.findWithDetailsByDeletedAtIsNullOrderByCreatedAtDesc();
+        Map<Long, FileItem> accessibleById = new LinkedHashMap<>();
+        for (FileItem f : allActive) {
+            if (companyId != null && f.getCompany() != null && !companyId.equals(f.getCompany().getId())) {
+                continue;
+            }
+            if (hasFileAccess(f, currentUser, PermissionLevel.VIEWER)) {
+                accessibleById.put(f.getId(), f);
+            }
+        }
+        if (accessibleById.isEmpty()) {
+            return List.of();
+        }
+
+        Map<Long, Map<String, Object>> hitsByFile = new LinkedHashMap<>();
+        String qLower = trimmed.toLowerCase(Locale.ROOT);
+
+        // 1. Instant lexical match on AI summaries / extracted metadata / tags
+        for (com.xuancong.student_management.entity.FileExtraction ext : fileExtractionRepository.findAll()) {
+            if (ext.getFile() == null || !accessibleById.containsKey(ext.getFile().getId())) {
+                continue;
+            }
+            FileItem file = accessibleById.get(ext.getFile().getId());
+            String summary = ext.getSummary() != null ? ext.getSummary() : "";
+            String meta = ext.getMetadataJson() != null ? ext.getMetadataJson() : "";
+            String matchedText = null;
+            if (summary.toLowerCase(Locale.ROOT).contains(qLower)) {
+                matchedText = summary;
+            } else if (meta.toLowerCase(Locale.ROOT).contains(qLower)) {
+                matchedText = summary.isBlank() ? meta : summary;
+            }
+            if (matchedText != null) {
+                String snippet = matchedText.length() > 190 ? matchedText.substring(0, 190).trim() + "..." : matchedText;
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("fileId", file.getId());
+                row.put("fileName", file.getName());
+                row.put("fileType", file.getFileType());
+                row.put("folderName", file.getFolder() != null ? file.getFolder().getName() : "Kho dữ liệu");
+                row.put("snippet", snippet);
+                row.put("matchType", "CONTENT");
+                row.put("score", 0.95);
+                hitsByFile.put(file.getId(), row);
+            }
+        }
+
+        // 2. Semantic vector search via Python AI Qdrant (strictly filtered by accessibleById)
+        try {
+            com.xuancong.student_management.dto.chat.SearchResponse semRes = aiServiceClient.search(
+                    com.xuancong.student_management.dto.chat.SearchRequest.builder()
+                            .query(trimmed)
+                            .topK(12)
+                            .build()
+            );
+            if (semRes != null && semRes.sources() != null) {
+                for (com.xuancong.student_management.dto.chat.SearchResponse.SourceChunk chunk : semRes.sources()) {
+                    Long docId = chunk.documentId();
+                    if (docId == null || !accessibleById.containsKey(docId)) {
+                        continue;
+                    }
+                    double score = chunk.score() != null ? chunk.score() : 0.0;
+                    if (score < 0.35) {
+                        continue;
+                    }
+                    if (!hitsByFile.containsKey(docId)) {
+                        FileItem file = accessibleById.get(docId);
+                        String rawContent = chunk.content() != null ? chunk.content().replaceAll("\\s+", " ").trim() : "";
+                        String snippet = rawContent.length() > 190 ? rawContent.substring(0, 190).trim() + "..." : rawContent;
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("fileId", file.getId());
+                        row.put("fileName", file.getName());
+                        row.put("fileType", file.getFileType());
+                        row.put("folderName", file.getFolder() != null ? file.getFolder().getName() : "Kho dữ liệu");
+                        row.put("snippet", snippet);
+                        row.put("matchType", "SEMANTIC");
+                        row.put("score", Math.round(score * 100.0) / 100.0);
+                        hitsByFile.put(docId, row);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("Semantic part of hybridSearch skipped: {}", e.getMessage());
+        }
+
+        return hitsByFile.values().stream()
+                .sorted((a, b) -> Double.compare(
+                        ((Number) b.getOrDefault("score", 0.0)).doubleValue(),
+                        ((Number) a.getOrDefault("score", 0.0)).doubleValue()))
+                .limit(6)
+                .toList();
     }
 }

@@ -18,6 +18,7 @@ public record RagRequest(
         List<String> availableFiles,
         List<String> forbiddenFiles,
         Map<String, String> documentNames,
+        Map<String, String> documentPaths,
         String contextText
 ) {
     public record ChatHistoryMessage(

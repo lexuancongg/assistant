@@ -205,7 +205,8 @@ export default function ShareModal({
                     const stored = localStorage.getItem('user');
                     if (stored) {
                         const u = JSON.parse(stored);
-                        if (u.role === 'ADMIN' || (fileDetail?.uploadedByEmail && u.email === fileDetail.uploadedByEmail)) {
+                        const normalizedRole = String(u.role || '').replace(/^ROLE_/i, '').toUpperCase();
+                        if (normalizedRole === 'ADMIN' || (fileDetail?.uploadedByEmail && u.email === fileDetail.uploadedByEmail)) {
                             isAuthorizedToManageOwner = true;
                         }
                     }
@@ -286,7 +287,8 @@ export default function ShareModal({
                         const stored = localStorage.getItem('user');
                         if (stored) {
                             const u = JSON.parse(stored);
-                            if (u.role === 'ADMIN' || (folderData?.ownerId && String(u.id) === String(folderData.ownerId))) {
+                            const normalizedRole = String(u.role || '').replace(/^ROLE_/i, '').toUpperCase();
+                            if (normalizedRole === 'ADMIN' || (folderData?.ownerId && String(u.id) === String(folderData.ownerId))) {
                                 isAuthorizedToManageOwner = true;
                             }
                         }

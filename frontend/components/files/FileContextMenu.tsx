@@ -14,6 +14,7 @@ import {
     ChevronRight,
     Trash2,
     FileText,
+    FileSpreadsheet,
     Activity,
     History,
     Tag,
@@ -178,8 +179,10 @@ export function FileContextMenu({
                 {/* Submenu for Mở bằng */}
                 {showOpenWithSubmenu && (
                     <div
-                        className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 ${
-                            isSubmenuLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'
+                        className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 before:content-[''] before:absolute before:top-0 before:bottom-0 before:w-4 ${
+                            isSubmenuLeft
+                                ? 'right-full mr-1.5 before:-right-4'
+                                : 'left-full ml-1.5 before:-left-4'
                         }`}
                     >
                         {/* Google Tài liệu */}
@@ -295,6 +298,23 @@ export function FileContextMenu({
                 </button>
             )}
 
+            {/* 5b. Bóc tách dữ liệu AI */}
+            {onExtractData && (
+                <button
+                    type="button"
+                    onClick={() => {
+                        onExtractData(file);
+                        onClose();
+                    }}
+                    className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                >
+                    <div className="flex items-center gap-2.5">
+                        <FileSpreadsheet className="w-4 h-4 text-gray-500 dark:text-slate-400" />
+                        <span>Bóc tách dữ liệu AI</span>
+                    </div>
+                </button>
+            )}
+
             <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
 
             {/* 6. Chia sẻ */}
@@ -380,8 +400,10 @@ export function FileContextMenu({
                     {/* Submenu for Thông tin về tệp */}
                     {showFileInfoSubmenu && (
                         <div
-                            className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 ${
-                                isSubmenuLeft ? 'right-full mr-1.5' : 'left-full ml-1.5'
+                            className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 before:content-[''] before:absolute before:top-0 before:bottom-0 before:w-4 ${
+                                isSubmenuLeft
+                                    ? 'right-full mr-1.5 before:-right-4'
+                                    : 'left-full ml-1.5 before:-left-4'
                             }`}
                         >
                             {/* Thông tin chi tiết */}

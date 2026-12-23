@@ -21,6 +21,17 @@ import UserDropdown from './UserDropdown';
 import toast from 'react-hot-toast';
 import fileManagementService, { FileItemDto } from '@/services/files/fileManagementService';
 import folderService from '@/services/folder/folderService';
+import apiClient, { API_ROOT } from '@/utils/api/apiClientFixed';
+
+interface HybridSearchHit {
+    fileId: number | string;
+    fileName: string;
+    fileType?: string;
+    folderName?: string;
+    snippet: string;
+    matchType: 'SEMANTIC' | 'CONTENT';
+    score?: number;
+}
 
 interface TopbarProps {
     breadcrumb?: string[];
@@ -120,6 +131,9 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
     const [entries, setEntries] = useState<SearchEntry[]>([]);
     const [loadingData, setLoadingData] = useState(false);
     const loadedOnceRef = useRef(false);
+    const [hybridHits, setHybridHits] = useState<HybridSearchHit[]>([]);
+    const [loadingHybrid, setLoadingHybrid] = useState(false);
+    const hybridReqSeqRef = useRef(0);
 
     const wrapperRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -155,7 +169,7 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
                 const flatten = (nodes: any[]) => {
                     for (const node of nodes) {
                         const oName = node.ownerName || node.createdBy?.name || 'Tổ chức';
-                        const oEmail = node.createdBy?.email;
+                        const oEmail = node.ownerEmail || node.createdBy?.email;
                         const isMe = isCurrentUserMatch(oName, oEmail);
                         const dStr = node.updatedAt || node.createdAt;
                         nextEntries.push({
@@ -201,7 +215,9 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
 
             nextEntries.sort((a, b) => b.timestamp - a.timestamp);
             setEntries(nextEntries);
-            loadedOnceRef.current = true;
+            if (foldersRes.status === 'fulfilled' || filesRes.status === 'fulfilled') {
+                loadedOnceRef.current = true;
+            }
         } finally {
             setLoadingData(false);
         }
@@ -211,6 +227,37 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
         setIsOpen(false);
         setOpenChip(null);
     }, [pathname]);
+
+    // Global Hybrid Search (Semantic + Content inside documents via Qdrant RBAC)
+    useEffect(() => {
+        const q = searchQuery.trim();
+        if (!isOpen || q.length < 2) {
+            setHybridHits([]);
+            setLoadingHybrid(false);
+            return;
+        }
+        const seq = ++hybridReqSeqRef.current;
+        setLoadingHybrid(true);
+        const timer = setTimeout(async () => {
+            try {
+                const res = await apiClient.get(
+                    `${API_ROOT}/api/v1/files/hybrid-search?q=${encodeURIComponent(q)}`
+                );
+                if (seq !== hybridReqSeqRef.current) return;
+                if (res.ok) {
+                    const data = await res.json();
+                    setHybridHits(Array.isArray(data) ? data : []);
+                } else {
+                    setHybridHits([]);
+                }
+            } catch {
+                if (seq === hybridReqSeqRef.current) setHybridHits([]);
+            } finally {
+                if (seq === hybridReqSeqRef.current) setLoadingHybrid(false);
+            }
+        }, 350);
+        return () => clearTimeout(timer);
+    }, [searchQuery, isOpen]);
 
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
@@ -279,7 +326,7 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
         setIsOpen(false);
         setOpenChip(null);
         if (item.kind === 'folder') {
-            router.push(`/files?folderId=${item.id}&name=${encodeURIComponent(item.name)}`);
+            router.push(`/files?folderId=${item.id}&folderName=${encodeURIComponent(item.name)}`);
         } else {
             const params = new URLSearchParams();
             params.set('fileId', String(item.id));
@@ -489,30 +536,77 @@ export default function Topbar({ breadcrumb = [] }: TopbarProps) {
                                             <Loader2 className="w-4 h-4 animate-spin text-[#0b57d0]" />
                                             <span>Đang tải dữ liệu...</span>
                                         </div>
-                                    ) : displayedEntries.length > 0 ? (
-                                        displayedEntries.map((item) => (
-                                            <button
-                                                key={`${item.kind}-${item.id}`}
-                                                type="button"
-                                                onClick={() => handleSelectEntry(item)}
-                                                className="w-full px-4 py-2 flex items-center justify-between gap-3 hover:bg-[#f0f4f9] dark:hover:bg-neutral-700/60 transition-colors text-left cursor-pointer"
-                                            >
-                                                <div className="flex items-center gap-3 min-w-0">
-                                                    <SearchItemIcon kind={item.kind} ext={item.ext} />
-                                                    <div className="min-w-0">
-                                                        <p className="text-[13.5px] text-[#1f1f1f] dark:text-slate-100 truncate">
-                                                            <HighlightMatch text={item.name} query={searchQuery} />
-                                                        </p>
-                                                        <p className="text-[11.5px] text-[#747775] dark:text-slate-400 truncate">
-                                                            {item.ownerName}
-                                                        </p>
+                                    ) : displayedEntries.length > 0 || hybridHits.length > 0 || loadingHybrid ? (
+                                        <>
+                                            {displayedEntries.map((item) => (
+                                                <button
+                                                    key={`${item.kind}-${item.id}`}
+                                                    type="button"
+                                                    onClick={() => handleSelectEntry(item)}
+                                                    className="w-full px-4 py-2 flex items-center justify-between gap-3 hover:bg-[#f0f4f9] dark:hover:bg-neutral-700/60 transition-colors text-left cursor-pointer"
+                                                >
+                                                    <div className="flex items-center gap-3 min-w-0">
+                                                        <SearchItemIcon kind={item.kind} ext={item.ext} />
+                                                        <div className="min-w-0">
+                                                            <p className="text-[13.5px] text-[#1f1f1f] dark:text-slate-100 truncate">
+                                                                <HighlightMatch text={item.name} query={searchQuery} />
+                                                            </p>
+                                                            <p className="text-[11.5px] text-[#747775] dark:text-slate-400 truncate">
+                                                                {item.ownerName}
+                                                            </p>
+                                                        </div>
                                                     </div>
+                                                    <span className="text-[11.5px] text-[#747775] dark:text-slate-400 shrink-0 tabular-nums">
+                                                        {formatShortDriveDate(item.dateStr)}
+                                                    </span>
+                                                </button>
+                                            ))}
+
+                                            {searchQuery.trim().length >= 2 && (loadingHybrid || hybridHits.length > 0) && (
+                                                <div className="border-t border-[#e0e2e0] dark:border-neutral-700 mt-1 pt-1.5">
+                                                    <div className="px-4 py-1 flex items-center justify-between text-[11px] text-[#5f6368] dark:text-slate-400">
+                                                        <span>Khớp nội dung tài liệu (Hybrid Search AI)</span>
+                                                        {loadingHybrid && (
+                                                            <Loader2 className="w-3 h-3 animate-spin text-[#0b57d0]" />
+                                                        )}
+                                                    </div>
+                                                    {hybridHits.map((hit) => {
+                                                        const ext = (hit.fileType || hit.fileName.split('.').pop() || '').toLowerCase();
+                                                        return (
+                                                            <button
+                                                                key={`hybrid-${hit.fileId}`}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setIsOpen(false);
+                                                                    setOpenChip(null);
+                                                                    router.push(
+                                                                        `/files?fileId=${hit.fileId}&fileName=${encodeURIComponent(hit.fileName)}`
+                                                                    );
+                                                                }}
+                                                                className="w-full px-4 py-2 flex items-start gap-3 hover:bg-[#f0f4f9] dark:hover:bg-neutral-700/60 transition-colors text-left cursor-pointer"
+                                                            >
+                                                                <div className="mt-0.5">
+                                                                    <SearchItemIcon kind="file" ext={ext} />
+                                                                </div>
+                                                                <div className="min-w-0 flex-1">
+                                                                    <div className="flex items-center justify-between gap-2">
+                                                                        <p className="text-[13px] text-[#1f1f1f] dark:text-slate-100 truncate">
+                                                                            {hit.fileName}
+                                                                        </p>
+                                                                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[#e8f0fe] dark:bg-blue-950/60 text-[#0b57d0] dark:text-blue-300 shrink-0">
+                                                                            {hit.matchType === 'SEMANTIC' ? 'Ngữ nghĩa AI' : 'Nội dung'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <p className="text-[11.5px] text-[#5f6368] dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                                                                        <HighlightMatch text={hit.snippet} query={searchQuery} />
+                                                                    </p>
+                                                                </div>
+                                                            </button>
+                                                        );
+                                                    })}
                                                 </div>
-                                                <span className="text-[11.5px] text-[#747775] dark:text-slate-400 shrink-0 tabular-nums">
-                                                    {formatShortDriveDate(item.dateStr)}
-                                                </span>
-                                            </button>
-                                        ))
+                                            )}
+                                        </>
                                     ) : (
                                         <div className="py-8 text-center text-[13px] text-[#747775]">
                                             Không tìm thấy kết quả phù hợp

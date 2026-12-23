@@ -47,11 +47,13 @@ class OCRService:
             # Fallback: treat bytes as a PDF/image stream via fitz if PIL parsing fails.
             doc = fitz.open(stream=image_bytes, filetype="png")
             full_text = []
-            for page in doc:
-                pix = page.get_pixmap()
-                img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-                full_text.append(self.extract_text_from_image(img))
-            doc.close()
+            try:
+                for page in doc:
+                    pix = page.get_pixmap(alpha=False)
+                    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    full_text.append(self.extract_text_from_image(img))
+            finally:
+                doc.close()
             return "\n".join(full_text)
 
     def _load_bytes(self, path: str) -> bytes:
@@ -72,13 +74,13 @@ class OCRService:
 
         doc = fitz.open(stream=file_bytes, filetype=ext)
         full_text = ""
+        try:
+            for page in doc:
+                pix = page.get_pixmap(alpha=False)
+                img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
 
-        for page in doc:
-            pix = page.get_pixmap()
-            img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-
-            text = self.extract_text_from_image(img)
-            full_text += text + "\n"
-
-        doc.close()
+                text = self.extract_text_from_image(img)
+                full_text += text + "\n"
+        finally:
+            doc.close()
         return full_text

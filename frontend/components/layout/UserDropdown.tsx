@@ -32,25 +32,27 @@ export default function UserDropdown() {
         const loadUser = () => {
             try {
                 if (typeof window !== 'undefined') {
-                    const storedUser = window.localStorage.getItem('user');
+                    const storedUser = window.localStorage.getItem('user') || window.sessionStorage.getItem('user');
                     if (storedUser) {
                         const parsed = JSON.parse(storedUser);
                         setUserInfo({
                             id: parsed.id,
-                            name: parsed.name || 'Admin',
+                            name: parsed.name || 'Người dùng',
                             email: parsed.email || '',
-                            role: parsed.role || 'ADMIN',
+                            role: parsed.role || 'USER',
                             avatarUrl: parsed.avatarUrl || ''
                         });
                     } else {
-                        const authUsername = window.localStorage.getItem('authUsername');
+                        const authUsername = window.localStorage.getItem('authUsername') || window.sessionStorage.getItem('authUsername');
                         if (authUsername) {
                             setUserInfo({
                                 name: authUsername,
                                 email: '',
-                                role: 'ADMIN',
+                                role: 'USER',
                                 avatarUrl: ''
                             });
+                        } else {
+                            setUserInfo({ name: '', email: '', role: 'USER', avatarUrl: '' });
                         }
                     }
                 }

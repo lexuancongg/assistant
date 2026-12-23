@@ -23,11 +23,17 @@ public record MessageAnswerResponse(
 
     public record SourceCitationResponse(
             Long documentId,
+            String fileName,
+            String fileType,
             String chunkId,
             Integer chunkIndex,
+            String pageLabel,
             String content,
             Double score
     ) {
+        public SourceCitationResponse(Long documentId, String chunkId, Integer chunkIndex, String content, Double score) {
+            this(documentId, null, null, chunkId, chunkIndex, chunkIndex != null ? "Đoạn " + chunkIndex : null, content, score);
+        }
     }
 
     public record AgentTraceStepResponse(

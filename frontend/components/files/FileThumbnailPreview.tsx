@@ -202,56 +202,18 @@ export default function FileThumbnailPreview({
         // 1. Check if backend already has pre-rendered thumbnail on S3
         fetch(`${API_ROOT}/api/v1/files/${id}/thumbnail`, { headers })
             .then(async (res) => {
-                if (res.ok) {
+                if (res.status === 200) {
                     const blob = await res.blob();
-                    if (active) {
+                    if (active && blob.size > 0) {
                         const objectUrl = URL.createObjectURL(blob);
                         serverThumbnailCache.set(key, objectUrl);
                         setRealThumbnailUrl(objectUrl);
                         setThumbnailLoading(false);
-                    }
-                    return;
-                }
-
-                // If 403/401: not accessible or forbidden, stop and fallback to icon
-                if (res.status === 403 || res.status === 401) {
-                    serverThumbnailCache.set(key, '');
-                    if (active) setThumbnailLoading(false);
-                    return;
-                }
-
-                // 2. If 404 (file uploaded before thumbnail support): generate real thumbnail from stream!
-                if (!thumbnailGenerating.has(key)) {
-                    thumbnailGenerating.add(key);
-                    try {
-                        const streamRes = await fetch(`${API_ROOT}/api/v1/files/${id}/stream`, { headers });
-                        if (!streamRes.ok) {
-                            serverThumbnailCache.set(key, '');
-                            textFailedCache.add(key);
-                            imageFailedCache.add(key);
-                            if (active) setThumbnailLoading(false);
-                            return;
-                        }
-                        const arrayBuffer = await streamRes.arrayBuffer();
-
-                        const generatedBlob = await generateThumbnailFromBuffer(arrayBuffer, name, ext);
-                        if (generatedBlob) {
-                            if (active) {
-                                const objectUrl = URL.createObjectURL(generatedBlob);
-                                serverThumbnailCache.set(key, objectUrl);
-                                setRealThumbnailUrl(objectUrl);
-                                setThumbnailLoading(false);
-                            }
-                            // Backfill and save thumbnail to server S3 & DB in background!
-                            fileManagementService.uploadThumbnail(id, generatedBlob);
-                            return;
-                        }
-                    } catch {
-                        serverThumbnailCache.set(key, '');
-                        if (active) setThumbnailLoading(false);
                         return;
                     }
                 }
+
+                // 204 No Content or 401/403/404: use clean built-in Drive preview card without firing failing /stream calls
                 serverThumbnailCache.set(key, '');
                 if (active) setThumbnailLoading(false);
             })

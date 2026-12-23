@@ -103,20 +103,10 @@ public class ActivityLogManagementService {
 
                     if (isManager) {
                         if (isSelfActor || isFileOwner) return true;
-                        if (userDeptId != null) {
-                            boolean actorInDept = log.getActor() != null
-                                    && log.getActor().getDepartment() != null
-                                    && userDeptId.equals(log.getActor().getDepartment().getId());
-                            boolean fileInDept = log.getTargetFile() != null
-                                    && log.getTargetFile().getOwnerDepartment() != null
-                                    && userDeptId.equals(log.getTargetFile().getOwnerDepartment().getId());
-                            if (actorInDept || fileInDept) {
-                                return log.getTargetFile() == null
-                                        || log.getTargetFile().getVisibility() != com.xuancong.student_management.entity.enums.FileVisibility.PRIVATE;
-                            }
+                        if (log.getTargetFile() != null) {
+                            return fileManagementService.hasFileAccess(log.getTargetFile(), currentUser, PermissionLevel.VIEWER);
                         }
-                        return log.getTargetFile() != null
-                                && fileManagementService.hasFileAccess(log.getTargetFile(), currentUser, PermissionLevel.VIEWER);
+                        return false;
                     }
 
                     // Tài khoản cá nhân (USER): chỉ nhận thông báo/hoạt động của chính cá nhân mình

@@ -1,5 +1,6 @@
 'use client';
 import DOMPurify from 'dompurify';
+import apiClient from '@/utils/api/apiClientFixed';
 
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -485,14 +486,26 @@ export default function FileContentViewer({
         }
     };
 
-    // Tải file trực tiếp
-    const handleDownloadDirect = () => {
-        const link = document.createElement('a');
-        link.href = directStreamUrl || previewUrl || '#';
-        link.download = file.name || 'document';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+    // Tải file trực tiếp (có xác thực Bearer token)
+    const handleDownloadDirect = async () => {
+        try {
+            const url = directStreamUrl || `${API_ROOT}/api/v1/files/${file.id}/stream`;
+            const res = await apiClient.get(url);
+            if (!res.ok) {
+                throw new Error('Không thể tải xuống tệp');
+            }
+            const blob = await res.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = blobUrl;
+            link.download = file.name || 'document';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+        } catch (err: any) {
+            toast.error(err?.message || 'Tải xuống thất bại');
+        }
     };
 
     // =========================================================================

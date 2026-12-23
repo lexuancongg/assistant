@@ -26,6 +26,7 @@ from google.genai import types
 from app.services.embedding_service import EmbeddingService
 from app.services.qdrant_service import QdrantService
 from app.services.reranker_service import RerankerService
+from app.services.tabular_agent import TabularAnalyticsAgent
 from app.utils.retry import retry
 
 class AgentTraceStep(BaseModel):
@@ -55,8 +56,9 @@ class EnterpriseAgentEngine:
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
             raise RuntimeError("Thiếu biến môi trường GEMINI_API_KEY")
-        self.client = genai.Client(api_key=api_key)
+        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=35_000))
         self.model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+        self.tabular_agent = TabularAnalyticsAgent(self.client, self.model)
 
     @staticmethod
     def _parse_json_response(raw_text: str) -> Dict[str, Any]:
@@ -106,14 +108,17 @@ class EnterpriseAgentEngine:
             "5. GENERAL_DOCUMENT_SEARCH: Các câu hỏi tra cứu kiến thức, nội dung quy trình hoặc thông tin tài liệu chung khác.\n\n"
             "Ngoài ra, nếu câu hỏi (hoặc ngữ cảnh lịch sử gần đây) đang nhắm tới một hoặc vài tệp cụ thể trong [DANH SÁCH TỆP HIỆN CÓ] "
             "(kể cả khi người dùng dịch nghĩa Việt-Anh như 'file từ vựng' -> 'vocabulary.docx', viết tắt, hoặc gọi tên không đầy đủ), "
-            "hãy liệt kê chính xác tên các tệp đó vào mảng `targetFiles`.\n\n"
+            "hãy liệt kê chính xác tên các tệp đó vào mảng `targetFiles`.\n"
+            "Và nếu câu hỏi hiện tại là câu hỏi nối tiếp có chứa đại từ/tham chiếu mơ hồ tới [LỊCH SỬ GẦN ĐÂY] (ví dụ: 'môn đó', 'người đó', 'còn ở Hà Đông thì sao', 'bao nhiêu tín chỉ', 'chi tiết hơn đi'), "
+            "hãy viết lại thành câu hỏi độc lập đầy đủ chủ ngữ/đối tượng trong trường `standaloneQuery` để truy vấn tài liệu chính xác (nếu câu hỏi đã đầy đủ nghĩa rồi thì giữ nguyên câu hỏi gốc).\n\n"
             "BẮT BUỘC trả về đúng định dạng JSON thuần túy:\n"
             "{\n"
             '  "intent": "FILE_METADATA_INQUIRY" | "CONTRACT_LEGAL_ANALYSIS" | "FINANCE_ACCOUNTING" | "HR_POLICY" | "GENERAL_DOCUMENT_SEARCH",\n'
             '  "intentDescription": "<Mô tả ngắn gọn ý định bằng tiếng Việt>",\n'
             '  "confidence": <số thực từ 0.0 đến 1.0>,\n'
             '  "reasoning": "<Lý do phân loại ngắn gọn trong 1 câu>",\n'
-            '  "targetFiles": ["<tên tệp chính xác từ danh sách nếu có, hoặc mảng rỗng []>"]\n'
+            '  "targetFiles": ["<tên tệp chính xác từ danh sách nếu có, hoặc mảng rỗng []>"],\n'
+            '  "standaloneQuery": "<Câu hỏi độc lập đã bổ sung ngữ cảnh lịch sử nếu cần, hoặc giữ nguyên câu hỏi gốc>"\n'
             "}"
         )
 
@@ -146,12 +151,15 @@ class EnterpriseAgentEngine:
             if not isinstance(target_files, list):
                 target_files = []
 
+            standalone_query = str(data.get("standaloneQuery") or "").strip() or question
+
             return {
                 "intent": intent,
                 "intentDescription": data.get("intentDescription", "Tra cứu & Tổng hợp Tri thức Tài liệu Doanh nghiệp"),
                 "confidence": float(data.get("confidence", 0.95)),
                 "reasoning": data.get("reasoning", "Phân tích ngữ nghĩa tự động từ câu hỏi người dùng"),
                 "targetFiles": [str(f) for f in target_files if f],
+                "standaloneQuery": standalone_query,
             }
         except Exception as e:
             # Fallback an toàn nếu có sự cố mạng
@@ -161,6 +169,7 @@ class EnterpriseAgentEngine:
                 "confidence": 0.70,
                 "reasoning": f"Phân loại mặc định dự phòng ({str(e)})",
                 "targetFiles": [],
+                "standaloneQuery": question,
             }
 
     def _evaluate_groundedness_llm_judge(self, context_str: str, answer: str) -> Dict[str, Any]:
@@ -184,16 +193,20 @@ class EnterpriseAgentEngine:
 
         judge_system_prompt = (
             "Bạn là Fact-Checking Judge trong hệ thống Trợ lý Doanh nghiệp RAG.\n"
-            "Nhiệm vụ: Thẩm định xem câu trả lời (Answer) có hoàn toàn được chứng minh và dựa trên ngữ cảnh nguồn (Context) hay không (Faithfulness / Groundedness).\n\n"
+            "Nhiệm vụ: Thẩm định xem câu trả lời (Answer) có hoàn toàn được chứng minh và dựa trên ngữ cảnh nguồn (Context) hay không (Faithfulness / Groundedness), "
+            "đồng thời xác định ĐÍCH DANH các `[Đoạn X]` thực sự chứa bằng chứng trực tiếp cho câu trả lời.\n\n"
             "QUY TẮC ĐÁNH GIÁ:\n"
             "1. Nếu toàn bộ thông tin/số liệu trong Answer đều có trong Context: groundednessScore từ 0.90 đến 1.0, hasHallucination = false.\n"
             "2. Nếu Answer chứa thông tin bịa đặt, suy diễn vượt quá những gì Context nêu: groundednessScore từ 0.0 đến 0.60, hasHallucination = true.\n"
-            "3. Nếu Answer trả lời chính xác rằng 'Không tìm thấy thông tin phù hợp trong tài liệu': groundednessScore = 1.0, hasHallucination = false.\n\n"
+            "3. Nếu Answer trả lời chính xác rằng 'Không tìm thấy thông tin phù hợp trong tài liệu': groundednessScore = 1.0, hasHallucination = false, usedSourceIndices = [].\n"
+            "4. `usedSourceIndices`: mảng CHỈ CHỨA TỐI ĐA 1-2 số nguyên 1-based tương ứng với `[Đoạn X]` trong Context THỰC SỰ chứa bằng chứng trực tiếp chứng minh nội dung của Answer (xếp đoạn chứng minh chính xác nhất lên đầu; đa số câu hỏi chỉ cần ĐÚNG 1 đoạn). "
+            "TUYỆT ĐỐI BỎ QUA các đoạn chỉ trùng tên/mã nhưng thuộc bảng/mục khác không chứng minh cho câu trả lời (vd: hỏi môn tiên quyết thì CHỈ chọn đoạn chứa quan hệ tiên quyết/học trước, KHÔNG chọn bảng chuẩn đầu ra chỉ liệt kê tên môn).\n\n"
             "BẮT BUỘC TRẢ VỀ JSON THUẦN TÚY:\n"
             "{\n"
             '  "groundednessScore": <float từ 0.0 đến 1.0>,\n'
             '  "hasHallucination": <bool: true nếu có ảo giác, false nếu căn cứ chuẩn xác>,\n'
-            '  "critique": "<Nhận xét ngắn gọn tiếng Việt 1 câu về tính trung thực của câu trả lời>"\n'
+            '  "critique": "<Nhận xét ngắn gọn tiếng Việt 1 câu về tính trung thực của câu trả lời>",\n'
+            '  "usedSourceIndices": [<danh sách số nguyên [Đoạn X] thực sự chứng minh câu trả lời, vd: [2]>]\n'
             "}"
         )
 
@@ -221,16 +234,30 @@ class EnterpriseAgentEngine:
 
             score = float(data.get("groundednessScore", 0.92))
             score = max(0.0, min(1.0, score))
+            raw_indices = data.get("usedSourceIndices")
+            used_indices: Optional[List[int]] = None
+            if isinstance(raw_indices, list):
+                cleaned_idx: List[int] = []
+                for item in raw_indices:
+                    try:
+                        val = int(item)
+                        if val >= 1 and val not in cleaned_idx:
+                            cleaned_idx.append(val)
+                    except (ValueError, TypeError):
+                        continue
+                used_indices = cleaned_idx
             return {
                 "groundednessScore": round(score, 2),
                 "hasHallucination": bool(data.get("hasHallucination", False)),
-                "critique": data.get("critique", "Câu trả lời đã được đối soát chéo và tuân thủ dữ liệu nội bộ.")
+                "critique": data.get("critique", "Câu trả lời đã được đối soát chéo và tuân thủ dữ liệu nội bộ."),
+                "usedSourceIndices": used_indices,
             }
         except Exception as e:
             return {
                 "groundednessScore": 0.88,
                 "hasHallucination": False,
-                "critique": f"Đối soát ngữ cảnh hoàn tất (Dự phòng: {str(e)})"
+                "critique": f"Đối soát ngữ cảnh hoàn tất (Dự phòng: {str(e)})",
+                "usedSourceIndices": None,
             }
 
     def _evaluate_groundedness_vector_cosine(
@@ -536,6 +563,7 @@ class EnterpriseAgentEngine:
         sub_folder_names: Optional[List[str]] = None,
         context_text: Optional[str] = None,
         document_names: Optional[Dict[str, str]] = None,
+        document_paths: Optional[Dict[str, str]] = None,
     ) -> AgentWorkflowResult:
         traces: List[AgentTraceStep] = []
 
@@ -601,18 +629,24 @@ class EnterpriseAgentEngine:
         intent_desc = router_result["intentDescription"]
         confidence_pct = int(router_result.get("confidence", 0.95) * 100)
         reasoning = router_result.get("reasoning", "")
+        effective_query = (router_result.get("standaloneQuery") or question).strip() or question
+        rewrite_note = (
+            f" | Viết lại truy vấn theo ngữ cảnh: \"{effective_query}\""
+            if history and effective_query.lower() != question.strip().lower()
+            else ""
+        )
 
         traces.append(AgentTraceStep(
             agentName="RouterAgent",
             action="Phân loại ý định truy vấn (Semantic Intent Classification)",
-            outputSummary=f"Đã phân loại ý định: {detected_intent} ({intent_desc}) | Độ tin cậy: {confidence_pct}% | Phân tích: {reasoning}"
+            outputSummary=f"Đã phân loại ý định: {detected_intent} ({intent_desc}) | Độ tin cậy: {confidence_pct}% | Phân tích: {reasoning}{rewrite_note}"
         ))
 
         # -------------------------------------------------------------
         # 2. RETRIEVAL AGENT: Truy xuất vector bảo mật từ Qdrant
         # -------------------------------------------------------------
         candidate_chunks, matched_doc_ids = self.retrieve_candidates(
-            question=question,
+            question=effective_query,
             document_id=document_id,
             allowed_document_ids=allowed_document_ids,
             department_id=department_id,
@@ -632,15 +666,21 @@ class EnterpriseAgentEngine:
         # 3. RERANK AGENT: Hybrid Cross-Scoring
         # -------------------------------------------------------------
         is_multi_doc = document_id is None and (not allowed_document_ids or len(allowed_document_ids) > 1)
+        q_low = effective_query.lower()
+        is_cross_doc_compare = is_multi_doc and any(
+            kw in q_low for kw in ("so sánh", "tổng hợp", "tất cả các", "các hợp đồng", "các kế hoạch", "các tài liệu", "liệt kê tất cả")
+        )
         if detected_intent == "FILE_METADATA_INQUIRY" and is_multi_doc:
             top_n, max_per_doc = 10, 1
+        elif is_cross_doc_compare:
+            top_n, max_per_doc = 12, 2
         elif is_multi_doc:
             top_n, max_per_doc = 8, 2
         else:
             top_n, max_per_doc = 5, 5
 
         reranked_chunks = self.reranker_service.filter_and_prioritize(
-            query=question,
+            query=effective_query,
             candidates=candidate_chunks,
             matched_doc_ids=matched_doc_ids,
             is_multi_doc=is_multi_doc,
@@ -649,12 +689,84 @@ class EnterpriseAgentEngine:
             matched_dense_threshold=0.25,
         )
 
+        # Mở rộng cửa sổ chunk liền kề cùng trang (Adjacent-Chunk Window Expansion) cho Top 2 kết quả:
+        # tránh trường hợp bảng bị cắt đôi giữa chunk N-1 (dữ liệu) và chunk N (ghi chú/tiêu đề).
+        if reranked_chunks and detected_intent != "FILE_METADATA_INQUIRY":
+            existing_keys = {
+                (str(c.get("document_id")), c.get("chunk_index"))
+                for c in reranked_chunks
+            }
+            expanded: List[Dict[str, Any]] = []
+            for idx_r, c in enumerate(reranked_chunks):
+                if idx_r < 4 and c.get("document_id") is not None and isinstance(c.get("chunk_index"), int) and c["chunk_index"] > 0:
+                    prev_idx = c["chunk_index"] - 1
+                    prev_key = (str(c.get("document_id")), prev_idx)
+                    if prev_key not in existing_keys:
+                        cur_page = c.get("page_number") or self.qdrant_service.resolve_chunk_page_number(c.get("document_id"), c["chunk_index"])
+                        prev_page = self.qdrant_service.resolve_chunk_page_number(c.get("document_id"), prev_idx)
+                        if cur_page and prev_page == cur_page:
+                            neighbor = self.qdrant_service.get_chunk_by_index(c.get("document_id"), prev_idx)
+                            if neighbor and neighbor.get("text"):
+                                neighbor["score"] = float(c.get("score", 0.0))
+                                neighbor["page_number"] = prev_page
+                                expanded.append(neighbor)
+                                existing_keys.add(prev_key)
+                expanded.append(c)
+            reranked_chunks = expanded
+
         top_score = reranked_chunks[0].get("rerank_score", 0.0) if reranked_chunks else 0.0
         traces.append(AgentTraceStep(
             agentName="RerankerAgent",
             action="Tái xếp hạng ngữ cảnh bằng Hybrid BM25 + Vector Fusion",
             outputSummary=f"Chọn lọc ra Top {len(reranked_chunks)} đoạn văn bản tối ưu đạt ngưỡng liên quan (Điểm tương đồng cao nhất: {top_score:.2f})."
         ))
+
+        # -------------------------------------------------------------
+        # 3.5 TABULAR ANALYTICS AGENT (Pandas Sandbox cho mọi Excel/CSV)
+        # -------------------------------------------------------------
+        if document_paths and detected_intent != "FILE_METADATA_INQUIRY":
+            try:
+                effective_allowed = (
+                    [str(document_id)] if document_id is not None else allowed_document_ids
+                )
+                retrieved_for_tabular = [
+                    {
+                        "documentId": c.get("document_id"),
+                        "score": c.get("rerank_score", c.get("score", 0.0)),
+                    }
+                    for c in reranked_chunks
+                ]
+                tabular_res = self.tabular_agent.analyze(
+                    question=effective_query,
+                    allowed_document_ids=effective_allowed,
+                    document_names=document_names,
+                    document_paths=document_paths,
+                    retrieved_sources=retrieved_for_tabular,
+                    history=history,
+                )
+                if tabular_res:
+                    traces.append(AgentTraceStep(
+                        agentName="TabularAnalyticsAgent",
+                        action="Phân tích bảng tính trực tiếp trên toàn bộ dữ liệu (Pandas)",
+                        outputSummary=f"Đã truy vấn chính xác 100% dòng dữ liệu từ {tabular_res.file_name} (sheet: {', '.join(tabular_res.sheets_used)})."
+                    ))
+                    tabular_chunk = {
+                        "chunk_id": f"tabular-{tabular_res.document_id}",
+                        "document_id": tabular_res.document_id,
+                        "document_name": tabular_res.file_name,
+                        "chunk_index": 0,
+                        "page_number": 1,
+                        "page_label": "Phân tích bảng tính",
+                        "score": 0.99,
+                        "rerank_score": 0.99,
+                        "text": (
+                            f"[KẾT QUẢ TRUY VẤN CHÍNH XÁC 100% TRÊN TOÀN BỘ DỮ LIỆU BẢNG TÍNH {tabular_res.file_name}]\n"
+                            f"{tabular_res.output_text}"
+                        ),
+                    }
+                    reranked_chunks = [tabular_chunk] + list(reranked_chunks)
+            except Exception as tab_err:
+                logger.warning("TabularAnalyticsAgent integration error: %s", tab_err)
 
         # -------------------------------------------------------------
         # 4. FACT-CHECKING & GENERATION AGENT
@@ -667,7 +779,8 @@ class EnterpriseAgentEngine:
                 doc_label = f"Tài liệu: {c_doc_name} (#{c_doc_id}) | " if c_doc_id else f"Tài liệu: {c_doc_name} | "
             else:
                 doc_label = f"Tài liệu #{c_doc_id} | " if c_doc_id else ""
-            page_label = c.get('page_label', f"Trang {c.get('page_number', 1)}")
+            page_num = c.get("page_number") or 1
+            page_label = c.get("page_label") or f"Trang {page_num}"
             context_parts.append(f"[Đoạn {i+1} - {doc_label}{page_label}]\n{c.get('text', '')}")
         context_str = "\n\n---\n\n".join(context_parts)
 
@@ -790,6 +903,111 @@ class EnterpriseAgentEngine:
             outputSummary=f"Groundedness Score: {groundedness * 100:.1f}%. {critique_summary}"
         ))
 
+        # Tự động hiệu đính (Self-Correction Loop) nếu phát hiện ảo giác hoặc độ tin cậy thấp (< 70%)
+        if (judge_eval.get("hasHallucination") or groundedness < 0.70) and context_str.strip():
+            try:
+                correction_prompt = f"""Câu trả lời nháp dưới đây bị bộ kiểm chứng phát hiện có chi tiết chưa khớp hoàn toàn với tài liệu gốc.
+Hãy viết lại câu trả lời NGẮN GỌN, TRỰC DIỆN, CHỈ GIỮ LẠI các thông tin/số liệu được chứng minh trực tiếp trong [NGỮ CẢNH NGUỒN].
+Loại bỏ hoàn toàn mọi suy diễn hoặc chi tiết không có trong nguồn. Nếu nguồn không đủ thông tin để trả lời phần nào, hãy nói rõ.
+
+### NHẬN XÉT KIỂM CHỨNG:
+{critique_summary}
+
+### NGỮ CẢNH NGUỒN:
+{eval_context}
+
+### CÂU HỎI:
+{effective_query}
+
+### CÂU TRẢ LỜI NHÁP CẦN HIỆU ĐÍNH:
+{final_answer}
+"""
+                corr_resp = retry(
+                    lambda: self.client.models.generate_content(
+                        model=self.model,
+                        contents=correction_prompt,
+                        config={
+                            "system_instruction": system_prompt,
+                            "temperature": 0.1,
+                        },
+                    )
+                )
+                corrected_text = (getattr(corr_resp, "text", None) or "").strip()
+                if corrected_text:
+                    final_answer = corrected_text
+                    re_eval = self._evaluate_groundedness_llm_judge(
+                        context_str=eval_context,
+                        answer=final_answer,
+                    )
+                    new_score = re_eval["groundednessScore"]
+                    traces.append(AgentTraceStep(
+                        agentName="SelfCorrectionAgent",
+                        action="Tự động hiệu đính câu trả lời loại bỏ sai lệch nguồn",
+                        outputSummary=f"Đã hiệu đính câu trả lời dựa trên nguồn gốc (Độ tin cậy cải thiện: {groundedness * 100:.1f}% → {new_score * 100:.1f}%)."
+                    ))
+                    judge_eval = re_eval
+                    groundedness = new_score
+            except Exception as corr_err:
+                logger.warning("SelfCorrectionAgent failed: %s", corr_err)
+
+        # Lọc sources chỉ giữ đúng các đoạn mà FactCheckerAgent xác nhận thực sự chứng minh câu trả lời
+        used_indices = judge_eval.get("usedSourceIndices")
+        if isinstance(used_indices, list):
+            if len(used_indices) > 0:
+                selected_chunks = [
+                    reranked_chunks[idx - 1]
+                    for idx in used_indices
+                    if 1 <= idx <= len(reranked_chunks)
+                ]
+            else:
+                # Nếu câu trả lời là "Không tìm thấy..." -> không trả nguồn nhiễu
+                ans_lower = final_answer.lower()
+                if "không tìm thấy" in ans_lower or "không có thông tin" in ans_lower:
+                    selected_chunks = []
+                else:
+                    selected_chunks = reranked_chunks
+        else:
+            selected_chunks = reranked_chunks
+
+        # Guardrail xác thực cứng: nếu câu trả lời có mã số / con số cụ thể (vd: 5505192, 5505326, 35.000.000, +84...)
+        # hoặc cụm in đậm mà selected_chunks[0] KHÔNG chứa đủ -> tìm trong toàn bộ reranked_chunks & candidate_chunks
+        # đoạn có nhiều từ khóa câu trả lời nằm trên CÙNG MỘT DÒNG nhất để đảm bảo bằng chứng khớp 100% (không bị LLM chọn nhầm trang).
+        if selected_chunks and final_answer:
+            ans_nums = [m.strip() for m in re.findall(r"\+?\d[\d\s.,/-]{1,20}\d|\b\d{4,}\b", final_answer) if len(m.strip()) >= 4]
+            ans_bolds = [b.strip() for b in re.findall(r"\*\*([^*]{3,45})\*\*", final_answer) if "/files?" not in b]
+            key_terms = list(dict.fromkeys(ans_nums + ans_bolds))[:6]
+
+            if key_terms:
+                def _chunk_evidence_score(ch: Dict[str, Any]) -> tuple[int, int, int]:
+                    txt = str(ch.get("text") or "")
+                    low = txt.lower()
+                    num_hits = sum(1 for n in ans_nums if n.lower() in low)
+                    best_line = 0
+                    for ln in txt.splitlines():
+                        ln_low = ln.lower()
+                        cnt = sum(1 for t in key_terms if t.lower() in ln_low)
+                        if cnt > best_line:
+                            best_line = cnt
+                    total_hits = sum(1 for t in key_terms if t.lower() in low)
+                    return (num_hits, best_line, total_hits)
+
+                top_score_tuple = _chunk_evidence_score(selected_chunks[0])
+                pool = list(reranked_chunks) + [
+                    c for c in candidate_chunks
+                    if (str(c.get("document_id")), c.get("chunk_index")) not in {
+                        (str(x.get("document_id")), x.get("chunk_index")) for x in reranked_chunks
+                    }
+                ]
+                best_chunk = selected_chunks[0]
+                best_tuple = top_score_tuple
+                for cand in pool:
+                    sc_t = _chunk_evidence_score(cand)
+                    if sc_t > best_tuple:
+                        best_tuple = sc_t
+                        best_chunk = cand
+                if best_chunk is not selected_chunks[0] and best_tuple > top_score_tuple:
+                    selected_chunks = [best_chunk]
+
         formatted_sources = [
             {
                 "chunkId": str(c.get("id", "")),
@@ -798,12 +1016,12 @@ class EnterpriseAgentEngine:
                 "documentId": c.get("document_id"),
                 "documentName": c.get("document_name") or (f"Tài liệu #{c.get('document_id')}" if c.get("document_id") else "Tài liệu"),
                 "chunkIndex": c.get("chunk_index"),
-                "pageNumber": c.get("page_number", 1),
-                "pageLabel": c.get("page_label", f"Trang {c.get('page_number', 1)}"),
+                "pageNumber": c.get("page_number") or 1,
+                "pageLabel": c.get("page_label") or f"Trang {c.get('page_number') or 1}",
                 "imagePath": c.get("image_path"),
                 "isVisual": bool(c.get("image_path"))
             }
-            for c in reranked_chunks
+            for c in selected_chunks
         ]
 
         return AgentWorkflowResult(

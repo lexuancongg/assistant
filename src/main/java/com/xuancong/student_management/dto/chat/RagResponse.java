@@ -22,6 +22,7 @@ public record RagResponse(
             Double score,
             Object documentId,
             Integer chunkIndex,
+            Integer page_number,
             String imagePath,
             Boolean isVisual
     ) {

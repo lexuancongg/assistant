@@ -67,198 +67,199 @@ class ChatService:
         if not api_key:
             raise RuntimeError("Thiếu biến môi trường GEMINI_API_KEY")
 
-        self.client = genai.Client(api_key=api_key)
+        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=35_000))
         self.model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
     def ask(self, request: RagRequest) -> RagResponse:
         # =========================================================================
         # 1. CHẾ ĐỘ AGENTIC MULTI-AGENT WORKFLOW (MẶC ĐỊNH)
         # =========================================================================
-        req_mode = getattr(request, "mode", None) or "AGENTIC_WORKFLOW"
-        if "STANDARD" not in req_mode.upper():
-            workflow_res = self.agent_engine.run_workflow(
-                question=request.question,
-                document_id=request.documentId,
-                allowed_document_ids=request.allowedDocumentIds,
-                department_id=getattr(request, "departmentId", None),
-                company_id=getattr(request, "companyId", None),
-                history=request.history,
-                model_provider=request.modelProvider,
-                folder_name=getattr(request, "folderName", None),
-                sub_folder_names=getattr(request, "subFolderNames", None),
-                available_files=getattr(request, "availableFiles", None),
-                forbidden_files=getattr(request, "forbiddenFiles", None),
-                context_text=getattr(request, "contextText", None),
-                document_names=getattr(request, "documentNames", None),
-            )
-            return RagResponse(
-                answer=workflow_res.answer,
-                sources=[
-                    SourceChunk(
-                        chunkId=s.get("chunkId", ""),
-                        content=s.get("content", ""),
-                        score=float(s.get("score", 0.0)),
-                        documentId=s.get("documentId"),
-                        chunkIndex=s.get("chunkIndex"),
-                        imagePath=s.get("imagePath"),
-                        isVisual=bool(s.get("imagePath"))
-                    )
-                    for s in workflow_res.sources
-                ],
-                mode="AGENTIC_WORKFLOW",
-                intent=workflow_res.intent,
-                groundednessScore=workflow_res.groundednessScore,
-                reasoningTrace=[
-                    AgentTraceStep(
-                        agentName=t.agentName,
-                        action=t.action,
-                        outputSummary=t.outputSummary,
-                        status=t.status
-                    )
-                    for t in workflow_res.reasoningTrace
-                ],
-                promptTokens=workflow_res.promptTokens,
-                completionTokens=workflow_res.completionTokens,
-                totalTokens=workflow_res.totalTokens,
-            )
-
-        # =========================================================================
-        # 2. CHẾ ĐỘ STANDARD ADVANCED RAG (VECTORD DB + HYBRID RERANKER + LLM)
-        # =========================================================================
-        doc_names = getattr(request, "documentNames", None)
-        raw_hits, matched_doc_ids = self.agent_engine.retrieve_candidates(
+        workflow_res = self.agent_engine.run_workflow(
             question=request.question,
             document_id=request.documentId,
             allowed_document_ids=request.allowedDocumentIds,
             department_id=getattr(request, "departmentId", None),
             company_id=getattr(request, "companyId", None),
-            document_names=doc_names,
+            history=request.history,
+            model_provider=request.modelProvider,
+            folder_name=getattr(request, "folderName", None),
+            sub_folder_names=getattr(request, "subFolderNames", None),
+            available_files=getattr(request, "availableFiles", None),
+            forbidden_files=getattr(request, "forbiddenFiles", None),
+            context_text=getattr(request, "contextText", None),
+            document_names=getattr(request, "documentNames", None),
+            document_paths=getattr(request, "documentPaths", None),
         )
-
-        is_multi_doc = request.documentId is None and (not request.allowedDocumentIds or len(request.allowedDocumentIds) > 1)
-        target_top_k = 8 if is_multi_doc else DEFAULT_TOP_K
-        top_hits = self.reranker_service.filter_and_prioritize(
-            query=request.question,
-            candidates=raw_hits,
-            matched_doc_ids=matched_doc_ids,
-            is_multi_doc=is_multi_doc,
-            top_n=target_top_k,
-            max_per_doc=2,
-            matched_dense_threshold=0.35,
-        )
-
-        sources = [
-            SourceChunk(
-                chunkId=hit["id"],
-                content=hit["text"],
-                score=float(hit.get("score", hit.get("rerank_score", 0.0))),
-                documentId=hit.get("document_id"),
-                chunkIndex=hit.get("chunk_index"),
-                imagePath=hit.get("image_path"),
-                isVisual=bool(hit.get("image_path"))
-            )
-            for hit in top_hits
-        ]
-
-        context_parts = []
-        for i, s in enumerate(sources):
-            s_doc_id = str(s.documentId) if s.documentId is not None else ""
-            s_doc_name = doc_names.get(s_doc_id) if (doc_names and s_doc_id) else None
-            if s_doc_name:
-                doc_label = f"Tài liệu: {s_doc_name} (#{s_doc_id}) | "
-            else:
-                doc_label = f"Tài liệu #{s_doc_id} | " if s_doc_id else ""
-            context_parts.append(f"[Trích đoạn {i+1} - {doc_label}Đoạn {s.chunkIndex or (i+1)}]\n{s.content}")
-        context = "\n\n---\n\n".join(context_parts)
-
-        history_text = ""
-        if getattr(request, "history", None) and request.history:
-            history_lines = []
-            for message in request.history:
-                role = message.role.capitalize() if message.role else "User"
-                history_lines.append(f"**{role}:** {message.content}")
-            history_text = "### LỊCH SỬ CUỘC TRÒ CHUYỆN GẦN ĐÂY:\n" + "\n".join(history_lines) + "\n\n"
-
-        metadata_lines = []
-        folder_name = getattr(request, "folderName", None)
-        sub_folder_names = getattr(request, "subFolderNames", None)
-        available_files = getattr(request, "availableFiles", None)
-        if folder_name:
-            metadata_lines.append(f"- Phạm vi / Thư mục hiện tại: **{folder_name}**")
-        if sub_folder_names and len(sub_folder_names) > 0:
-            metadata_lines.append(f"- Thư mục con trực thuộc ({len(sub_folder_names)} thư mục): {', '.join(sub_folder_names)}")
-        if available_files and len(available_files) > 0:
-            metadata_lines.append(f"- Tổng số lượng tài liệu/tệp trong phạm vi: **{len(available_files)} tệp**")
-            metadata_lines.append("- Danh sách các tệp hiện có trong phạm vi truy vấn:")
-            for idx, fn in enumerate(available_files[:150], 1):
-                metadata_lines.append(f"  {idx}. {fn}")
-        metadata_str = "\n".join(metadata_lines)
-        metadata_sec = f"### CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG:\n{metadata_str}\n\n" if metadata_str else ""
-
-        user_content = f"""{history_text}{metadata_sec}### NGỮ CẢNH TRÍCH XUẤT TỪ NỘI DUNG TÀI LIỆU (HYBRID RAG):
-{context if context else "(Không có đoạn trích nào từ tài liệu)"}
-
----
-### CÂU HỎI CỦA NGƯỜI DÙNG:
-{request.question}
-
----
-### YÊU CẦU BẮT BUỘC KHI TRẢ LỜI:
-- Trả lời trực diện, đúng trọng tâm, ngắn gọn và súc tích.
-- TUYỆT ĐỐI KHÔNG chào hỏi, KHÔNG giới thiệu chức danh/bản thân, KHÔNG kết bài xã giao.
-- Nếu câu hỏi chỉ hỏi danh sách file hoặc có những file nào, CHỈ nêu danh sách tên file phù hợp, TUYỆT ĐỐI KHÔNG tự ý tóm tắt nội dung tài liệu.
-- Nếu câu hỏi liên quan đến sơ đồ / quy trình, liệt kê đầy đủ trình tự các bước tuần tự và các điều kiện rẽ nhánh theo đúng dữ liệu trích xuất."""
-
-        # Chuẩn bị contents gửi sang Gemini (Hỗ trợ Multimodal Visual Grounding)
-        contents_payload: List[Any] = [user_content]
-        attached_images = 0
-        for hit in top_hits:
-            img_path = hit.get("image_path")
-            if img_path and os.path.exists(img_path) and attached_images < 2:
-                try:
-                    with open(img_path, "rb") as f:
-                        img_bytes = f.read()
-                    ext = os.path.splitext(img_path)[1].lstrip(".").lower()
-                    mime = "image/jpeg" if ext in ["jpg", "jpeg"] else "image/png"
-                    contents_payload.append(types.Part.from_bytes(data=img_bytes, mime_type=mime))
-                    attached_images += 1
-                except Exception as img_err:
-                    logger.debug(f"Không thể nạp ảnh Visual Grounding {img_path}: {img_err}")
-
-        if attached_images > 0:
-            user_content += "\n\n[LƯU Ý THỊ GIÁC]: Đã đính kèm ảnh gốc của sơ đồ/trang tài liệu. Hãy trực tiếp quan sát ảnh để xác nhận mọi chi tiết và trả lời câu hỏi một cách chuẩn xác tuyệt đối!"
-            contents_payload[0] = user_content
-
-        prompt_tokens = None
-        completion_tokens = None
-        total_tokens = None
-
-        response = retry(
-            lambda: self.client.models.generate_content(
-                model=self.model,
-                contents=contents_payload,
-                config={
-                    "system_instruction": SYSTEM_PROMPT,
-                    "temperature": 0.2,
-                },
-            )
-        )
-        answer_text = (getattr(response, "text", None) or "").strip() or "Xin lỗi, tôi chưa nhận được phản hồi hợp lệ từ mô hình AI."
-        if hasattr(response, "usage_metadata") and response.usage_metadata:
-            usage = response.usage_metadata
-            prompt_tokens = getattr(usage, "prompt_token_count", None)
-            completion_tokens = getattr(usage, "candidates_token_count", None)
-            if prompt_tokens is not None and completion_tokens is not None:
-                total_tokens = prompt_tokens + completion_tokens
-
         return RagResponse(
-            answer=answer_text,
-            sources=sources,
-            mode="STANDARD_RAG",
-            promptTokens=prompt_tokens,
-            completionTokens=completion_tokens,
-            totalTokens=total_tokens,
+            answer=workflow_res.answer,
+            sources=[
+                SourceChunk(
+                    chunkId=s.get("chunkId", ""),
+                    content=s.get("content", ""),
+                    score=float(s.get("score", 0.0)),
+                    documentId=s.get("documentId"),
+                    chunkIndex=s.get("chunkIndex"),
+                    page_number=s.get("page_number") or self.qdrant_service.resolve_chunk_page_number(s.get("documentId"), s.get("chunkIndex")),
+                    imagePath=s.get("imagePath"),
+                    isVisual=bool(s.get("imagePath"))
+                )
+                for s in workflow_res.sources
+            ],
+            mode="AGENTIC_WORKFLOW",
+            intent=workflow_res.intent,
+            groundednessScore=workflow_res.groundednessScore,
+            reasoningTrace=[
+                AgentTraceStep(
+                    agentName=t.agentName,
+                    action=t.action,
+                    outputSummary=t.outputSummary,
+                    status=t.status
+                )
+                for t in workflow_res.reasoningTrace
+            ],
+            promptTokens=workflow_res.promptTokens,
+            completionTokens=workflow_res.completionTokens,
+            totalTokens=workflow_res.totalTokens,
         )
+
+        # =========================================================================
+        # [ĐÃ COMMENT LẠI] CHẾ ĐỘ STANDARD RAG THƯỜNG (hệ thống chốt dùng Agentic RAG)
+        # # =========================================================================
+        # doc_names = getattr(request, "documentNames", None)
+        # raw_hits, matched_doc_ids = self.agent_engine.retrieve_candidates(
+        #     question=request.question,
+        #     document_id=request.documentId,
+        #     allowed_document_ids=request.allowedDocumentIds,
+        #     department_id=getattr(request, "departmentId", None),
+        #     company_id=getattr(request, "companyId", None),
+        #     document_names=doc_names,
+        # )
+
+        # is_multi_doc = request.documentId is None and (not request.allowedDocumentIds or len(request.allowedDocumentIds) > 1)
+        # target_top_k = 8 if is_multi_doc else DEFAULT_TOP_K
+        # top_hits = self.reranker_service.filter_and_prioritize(
+        #     query=request.question,
+        #     candidates=raw_hits,
+        #     matched_doc_ids=matched_doc_ids,
+        #     is_multi_doc=is_multi_doc,
+        #     top_n=target_top_k,
+        #     max_per_doc=2,
+        #     matched_dense_threshold=0.35,
+        # )
+
+        # sources = [
+        #     SourceChunk(
+        #         chunkId=hit["id"],
+        #         content=hit["text"],
+        #         score=float(hit.get("score", hit.get("rerank_score", 0.0))),
+        #         documentId=hit.get("document_id"),
+        #         chunkIndex=hit.get("chunk_index"),
+        #         imagePath=hit.get("image_path"),
+        #         isVisual=bool(hit.get("image_path"))
+        #     )
+        #     for hit in top_hits
+        # ]
+
+        # context_parts = []
+        # for i, s in enumerate(sources):
+        #     s_doc_id = str(s.documentId) if s.documentId is not None else ""
+        #     s_doc_name = doc_names.get(s_doc_id) if (doc_names and s_doc_id) else None
+        #     if s_doc_name:
+        #         doc_label = f"Tài liệu: {s_doc_name} (#{s_doc_id}) | "
+        #     else:
+        #         doc_label = f"Tài liệu #{s_doc_id} | " if s_doc_id else ""
+        #     context_parts.append(f"[Trích đoạn {i+1} - {doc_label}Đoạn {s.chunkIndex or (i+1)}]\n{s.content}")
+        # context = "\n\n---\n\n".join(context_parts)
+
+        # history_text = ""
+        # if getattr(request, "history", None) and request.history:
+        #     history_lines = []
+        #     for message in request.history:
+        #         role = message.role.capitalize() if message.role else "User"
+        #         history_lines.append(f"**{role}:** {message.content}")
+        #     history_text = "### LỊCH SỬ CUỘC TRÒ CHUYỆN GẦN ĐÂY:\n" + "\n".join(history_lines) + "\n\n"
+
+        # metadata_lines = []
+        # folder_name = getattr(request, "folderName", None)
+        # sub_folder_names = getattr(request, "subFolderNames", None)
+        # available_files = getattr(request, "availableFiles", None)
+        # if folder_name:
+        #     metadata_lines.append(f"- Phạm vi / Thư mục hiện tại: **{folder_name}**")
+        # if sub_folder_names and len(sub_folder_names) > 0:
+        #     metadata_lines.append(f"- Thư mục con trực thuộc ({len(sub_folder_names)} thư mục): {', '.join(sub_folder_names)}")
+        # if available_files and len(available_files) > 0:
+        #     metadata_lines.append(f"- Tổng số lượng tài liệu/tệp trong phạm vi: **{len(available_files)} tệp**")
+        #     metadata_lines.append("- Danh sách các tệp hiện có trong phạm vi truy vấn:")
+        #     for idx, fn in enumerate(available_files[:150], 1):
+        #         metadata_lines.append(f"  {idx}. {fn}")
+        # metadata_str = "\n".join(metadata_lines)
+        # metadata_sec = f"### CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG:\n{metadata_str}\n\n" if metadata_str else ""
+
+        # user_content = f"""{history_text}{metadata_sec}### NGỮ CẢNH TRÍCH XUẤT TỪ NỘI DUNG TÀI LIỆU (HYBRID RAG):
+        # {context if context else "(Không có đoạn trích nào từ tài liệu)"}
+
+        # ---
+        # ### CÂU HỎI CỦA NGƯỜI DÙNG:
+        # {request.question}
+
+        # ---
+        # ### YÊU CẦU BẮT BUỘC KHI TRẢ LỜI:
+        # - Trả lời trực diện, đúng trọng tâm, ngắn gọn và súc tích.
+        # - TUYỆT ĐỐI KHÔNG chào hỏi, KHÔNG giới thiệu chức danh/bản thân, KHÔNG kết bài xã giao.
+        # - Nếu câu hỏi chỉ hỏi danh sách file hoặc có những file nào, CHỈ nêu danh sách tên file phù hợp, TUYỆT ĐỐI KHÔNG tự ý tóm tắt nội dung tài liệu.
+        # - Nếu câu hỏi liên quan đến sơ đồ / quy trình, liệt kê đầy đủ trình tự các bước tuần tự và các điều kiện rẽ nhánh theo đúng dữ liệu trích xuất."""
+
+        # # Chuẩn bị contents gửi sang Gemini (Hỗ trợ Multimodal Visual Grounding)
+        # contents_payload: List[Any] = [user_content]
+        # attached_images = 0
+        # for hit in top_hits:
+        #     img_path = hit.get("image_path")
+        #     if img_path and os.path.exists(img_path) and attached_images < 2:
+        #         try:
+        #             with open(img_path, "rb") as f:
+        #                 img_bytes = f.read()
+        #             ext = os.path.splitext(img_path)[1].lstrip(".").lower()
+        #             mime = "image/jpeg" if ext in ["jpg", "jpeg"] else "image/png"
+        #             contents_payload.append(types.Part.from_bytes(data=img_bytes, mime_type=mime))
+        #             attached_images += 1
+        #         except Exception as img_err:
+        #             logger.debug(f"Không thể nạp ảnh Visual Grounding {img_path}: {img_err}")
+
+        # if attached_images > 0:
+        #     user_content += "\n\n[LƯU Ý THỊ GIÁC]: Đã đính kèm ảnh gốc của sơ đồ/trang tài liệu. Hãy trực tiếp quan sát ảnh để xác nhận mọi chi tiết và trả lời câu hỏi một cách chuẩn xác tuyệt đối!"
+        #     contents_payload[0] = user_content
+
+        # prompt_tokens = None
+        # completion_tokens = None
+        # total_tokens = None
+
+        # response = retry(
+        #     lambda: self.client.models.generate_content(
+        #         model=self.model,
+        #         contents=contents_payload,
+        #         config={
+        #             "system_instruction": SYSTEM_PROMPT,
+        #             "temperature": 0.2,
+        #         },
+        #     )
+        # )
+        # answer_text = (getattr(response, "text", None) or "").strip() or "Xin lỗi, tôi chưa nhận được phản hồi hợp lệ từ mô hình AI."
+        # if hasattr(response, "usage_metadata") and response.usage_metadata:
+        #     usage = response.usage_metadata
+        #     prompt_tokens = getattr(usage, "prompt_token_count", None)
+        #     completion_tokens = getattr(usage, "candidates_token_count", None)
+        #     if prompt_tokens is not None and completion_tokens is not None:
+        #         total_tokens = prompt_tokens + completion_tokens
+
+        # return RagResponse(
+        #     answer=answer_text,
+        #     sources=sources,
+        #     mode="STANDARD_RAG",
+        #     promptTokens=prompt_tokens,
+        #     completionTokens=completion_tokens,
+        #     totalTokens=total_tokens,
+        # )
+
 
     def search(self, request: SearchRequest) -> SearchResponse:
         query_vector = self.embedding_service.embed([request.query], is_query=True)[0]

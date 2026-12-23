@@ -106,6 +106,10 @@ public class AuthController {
             SecurityContextHolder.getContext().setAuthentication(authentication);
             return ResponseEntity.ok(issueAuthResponse(user));
 
+        } catch (org.springframework.security.authentication.DisabledException | org.springframework.security.authentication.LockedException ex) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                    "message", "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên để được hỗ trợ."
+            ));
         } catch (AuthenticationException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
                     "message", "Tài khoản hoặc mật khẩu không chính xác."
@@ -292,6 +296,10 @@ public class AuthController {
 
         var token = tokenOpt.get();
         User user = token.getUser();
+        if (user == null || user.getStatus() == UserStatus.LOCKED) {
+            refreshTokenService.revoke(token);
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
 
         refreshTokenService.revoke(token);
         var newRefresh = refreshTokenService.createRefreshToken(user, jwtService.calculateRefreshTokenExpiry());

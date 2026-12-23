@@ -44,40 +44,81 @@ class RerankerService:
         if not query_tokens:
             return candidates[:limit] if limit > 0 else list(candidates)
 
+        # Tính Okapi BM25 thực thụ (IDF + TF saturation + chuẩn hóa độ dài tài liệu) trên tập ứng viên
+        N = len(candidates)
+        tokenized_docs = [self._tokenize(c.get("text", "")) for c in candidates]
+        avgdl = sum(len(d) for d in tokenized_docs) / max(1, N)
+        k1, b = 1.5, 0.75
+
+        df: Dict[str, int] = {}
+        for doc_tokens in tokenized_docs:
+            for term in set(doc_tokens):
+                df[term] = df.get(term, 0) + 1
+
+        bm25_raw_scores: List[float] = []
+        lexical_overlaps: List[float] = []
+        for doc_tokens in tokenized_docs:
+            dl = len(doc_tokens)
+            tf_map: Dict[str, int] = {}
+            for t in doc_tokens:
+                tf_map[t] = tf_map.get(t, 0) + 1
+
+            bm25 = 0.0
+            overlap_count = 0
+            for q in query_tokens:
+                tf = tf_map.get(q, 0)
+                if tf > 0:
+                    overlap_count += 1
+                    n_q = df.get(q, 0)
+                    idf = math.log(1.0 + (N - n_q + 0.5) / (n_q + 0.5))
+                    denom = tf + k1 * (1.0 - b + b * (dl / max(1.0, avgdl)))
+                    bm25 += idf * ((tf * (k1 + 1.0)) / max(1e-6, denom))
+
+            bm25_raw_scores.append(bm25)
+            lexical_overlaps.append(overlap_count / max(1, len(query_tokens)))
+
+        max_bm25 = max(bm25_raw_scores) if bm25_raw_scores else 0.0
+
+        # Tính thứ hạng Dense và BM25 để kết hợp Reciprocal Rank Fusion (RRF, k=60)
+        dense_order = sorted(range(N), key=lambda idx: float(candidates[idx].get("score", 0.0)), reverse=True)
+        bm25_order = sorted(range(N), key=lambda idx: bm25_raw_scores[idx], reverse=True)
+        dense_rank = {idx: r + 1 for r, idx in enumerate(dense_order)}
+        bm25_rank = {idx: r + 1 for r, idx in enumerate(bm25_order)}
+        rrf_k = 60.0
+        max_rrf = 2.0 / (rrf_k + 1.0)
+
         scored_candidates = []
-        for cand in candidates:
+        for idx, cand in enumerate(candidates):
             text = cand.get("text", "")
             vector_score = float(cand.get("score", 0.0))
+            bm25_norm = (bm25_raw_scores[idx] / max_bm25) if max_bm25 > 0 else 0.0
+            lexical_score = lexical_overlaps[idx]
 
-            # 1. Tính Lexical Relevance (Tần suất xuất hiện token của query trong chunk)
-            text_tokens = self._tokenize(text)
-            text_tokens_set = set(text_tokens)
+            # Reciprocal Rank Fusion chuẩn hóa về [0, 1]
+            rrf_norm = ((1.0 / (rrf_k + dense_rank[idx])) + (1.0 / (rrf_k + bm25_rank[idx]))) / max_rrf
 
-            overlap_count = sum(1 for q in query_tokens if q in text_tokens_set)
-            lexical_score = overlap_count / max(1, len(query_tokens))
-
-            # 2. Exact Match Bonus (Tìm thấy nguyên cụm từ hoặc số hiệu điều khoản)
+            # 2. Exact Match Bonus (Tìm thấy nguyên cụm từ hoặc mã số / điều khoản)
             exact_bonus = 0.0
             clean_query = query.strip().lower()
-            if len(clean_query) > 4 and clean_query in text.lower():
+            text_lower = text.lower()
+            if len(clean_query) > 4 and clean_query in text_lower:
                 exact_bonus = 0.25
 
-            # Phát hiện số hiệu, điều khoản (ví dụ: "điều 8", "12%", "hợp đồng số")
-            specific_terms = re.findall(r'(điều\s+\d+|khoản\s+\d+|\d+[\.,]\d+%|\d+%)', clean_query)
+            specific_terms = re.findall(r'(điều\s+\d+|khoản\s+\d+|\d+[\.,]\d+%|\d+%|\b[a-z]{2,4}\d{3,6}\b|\b\d{6,8}\b)', clean_query)
             for term in specific_terms:
-                if term in text.lower():
+                if term in text_lower:
                     exact_bonus += 0.15
 
-            # 3. Hybrid Fusion Score (Cross-Scoring)
-            # alpha = 0.65 (trọng số vector ngữ nghĩa), beta = 0.35 (trọng số từ khóa chính xác)
-            hybrid_score = (0.65 * vector_score) + (0.35 * lexical_score) + exact_bonus
+            # 3. Hybrid Fusion Score: Dense (0.55) + Okapi BM25 (0.30) + RRF (0.15) + Exact Bonus
+            hybrid_score = (0.55 * vector_score) + (0.30 * bm25_norm) + (0.15 * rrf_norm) + exact_bonus
 
             cand_copy = dict(cand)
             cand_copy["dense_score"] = vector_score
+            cand_copy["bm25_score"] = round(bm25_norm, 4)
             cand_copy["lexical_score"] = round(lexical_score, 4)
             cand_copy["exact_bonus"] = round(exact_bonus, 4)
             cand_copy["rerank_score"] = round(hybrid_score, 4)
-            cand_copy["score"] = cand_copy["rerank_score"] # cập nhật điểm cuối cùng
+            cand_copy["score"] = cand_copy["rerank_score"]
 
             scored_candidates.append(cand_copy)
 

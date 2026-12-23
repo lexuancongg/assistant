@@ -6,7 +6,7 @@ from app.services.agent_service import EnterpriseAgentEngine, AgentWorkflowResul
 
 router = APIRouter(prefix="/api/v1", tags=["Chat"])
 chat_service = ChatService()
-agent_engine = EnterpriseAgentEngine()
+agent_engine = chat_service.agent_engine
 
 
 @router.post("/chat", response_model=RagResponse)

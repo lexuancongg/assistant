@@ -100,18 +100,20 @@ export default function ExcelSpreadsheetViewer({
         };
 
         const loadExcel = async () => {
-            const headers: Record<string, string> = {};
-            const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
-            if (token) {
-                headers['Authorization'] = `Bearer ${token}`;
-            }
+            const token = typeof window !== 'undefined'
+                ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken'))
+                : null;
 
             // 1. Thử tải từ fileUrl (Presigned URL hoặc direct)
             const targetUrls = [fileUrl, directStreamUrl].filter(Boolean) as string[];
 
             for (const url of targetUrls) {
                 try {
-                    const res = await fetch(url, { headers });
+                    const isPresignedS3 = url.includes('X-Amz-Signature') || url.includes('amazonaws.com');
+                    const reqHeaders: Record<string, string> = (!isPresignedS3 && token)
+                        ? { Authorization: `Bearer ${token}` }
+                        : {};
+                    const res = await fetch(url, { headers: reqHeaders });
                     if (res.ok) {
                         const buffer = await res.arrayBuffer();
                         if (buffer && buffer.byteLength > 0) {

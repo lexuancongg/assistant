@@ -15,17 +15,15 @@ export default function TopQueriedDocsTable({ totalFiles = 28, documents }: TopQ
     const docs = documents && documents.length > 0 ? documents : [];
 
     return (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E0E2E0] dark:border-slate-800 p-5 flex flex-col justify-between">
+        <div className="bg-white dark:bg-[#1E1F20] rounded-2xl border border-[#E0E2E0] dark:border-neutral-800 p-5 h-full flex flex-col">
             {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-                <div>
-                    <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-slate-100">
-                        Tài liệu tra cứu nhiều nhất tuần này
-                    </h3>
-                </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3 shrink-0">
+                <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">
+                    Tài liệu tra cứu nhiều nhất tuần này
+                </h3>
                 <Link
                     href="/files"
-                    className="inline-flex items-center gap-1 text-[12.5px] font-normal text-[#0B57D0] dark:text-blue-400 hover:underline transition-colors"
+                    className="inline-flex items-center gap-1 text-[12.5px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:underline transition-colors"
                 >
                     <span>Xem tất cả {totalFiles.toLocaleString()} tệp</span>
                     <ArrowRight className="w-3.5 h-3.5" />
@@ -33,22 +31,22 @@ export default function TopQueriedDocsTable({ totalFiles = 28, documents }: TopQ
             </div>
 
             {/* Table */}
-            <div className="overflow-x-auto">
-                <table className="w-full text-[12px] border-collapse">
+            <div className="overflow-x-auto flex-1">
+                <table className="w-full text-[12.5px] border-collapse">
                     <thead>
-                        <tr className="border-y border-gray-100 dark:border-slate-800 text-[11.5px] font-normal text-[#444746] dark:text-slate-400">
-                            <th className="py-2.5 px-2.5 text-left font-normal">Tên tài liệu</th>
-                            <th className="py-2.5 px-2 text-left font-normal whitespace-nowrap">Phòng ban</th>
-                            <th className="py-2.5 px-2 text-center font-normal whitespace-nowrap">Quyền truy cập</th>
-                            <th className="py-2.5 px-2 text-right font-normal whitespace-nowrap">Lượt trích dẫn</th>
-                            <th className="py-2.5 px-2 text-center font-normal whitespace-nowrap">Độ hữu ích</th>
-                            <th className="py-2.5 px-2.5 text-right font-normal whitespace-nowrap">Thao tác</th>
+                        <tr className="border-b border-[#E0E2E0] dark:border-neutral-800 text-[12px] font-normal text-[#444746] dark:text-[#C4C7C5] h-9">
+                            <th className="py-2 px-2.5 text-left font-normal">Tên tài liệu</th>
+                            <th className="py-2 px-2 text-left font-normal whitespace-nowrap">Phòng ban</th>
+                            <th className="py-2 px-2 text-left font-normal whitespace-nowrap">Quyền truy cập</th>
+                            <th className="py-2 px-2 text-right font-normal whitespace-nowrap">Lượt trích dẫn</th>
+                            <th className="py-2 px-2 text-right font-normal whitespace-nowrap">Độ hữu ích</th>
+                            <th className="py-2 px-2.5 text-right font-normal whitespace-nowrap"></th>
                         </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100 dark:divide-slate-800/60">
+                    <tbody className="divide-y divide-[#F0F0F0] dark:divide-neutral-800/80">
                         {docs.length === 0 ? (
                             <tr>
-                                <td colSpan={6} className="py-10 text-center text-gray-400 text-xs">
+                                <td colSpan={6} className="py-10 text-center text-[#747775] text-[13px] font-normal">
                                     Chưa có tài liệu nào trong hệ thống
                                 </td>
                             </tr>
@@ -56,22 +54,20 @@ export default function TopQueriedDocsTable({ totalFiles = 28, documents }: TopQ
                             docs.map((doc) => (
                                 <tr
                                     key={doc.id}
-                                    onClick={() => router.push('/files')}
-                                    className="hover:bg-blue-50/40 dark:hover:bg-slate-800/50 transition-colors cursor-pointer group"
+                                    onClick={() => router.push(`/files?fileId=${doc.id}&fileName=${encodeURIComponent(doc.name)}`)}
+                                    className="hover:bg-[#F0F4F9]/70 dark:hover:bg-neutral-800/50 transition-colors cursor-pointer group"
                                 >
                                     {/* Name & Format */}
                                     <td className="py-2.5 px-2.5">
                                         <div className="flex items-center gap-2.5">
-                                            <span
-                                                className="px-1.5 py-0.5 rounded text-[10px] font-normal uppercase tracking-wide shrink-0 bg-[#F0F4F9] text-[#444746] dark:bg-slate-800 dark:text-slate-300"
-                                            >
+                                            <span className="px-1.5 py-0.5 rounded text-[10.5px] font-normal uppercase shrink-0 bg-[#F0F4F9] text-[#444746] dark:bg-neutral-800 dark:text-[#C4C7C5]">
                                                 {doc.format}
                                             </span>
                                             <div className="min-w-0 flex-1">
-                                                <p className="font-normal text-[#1F1F1F] dark:text-slate-200 group-hover:text-[#0B57D0] dark:group-hover:text-blue-400 truncate max-w-[155px] xl:max-w-[230px]">
+                                                <p className="font-normal text-[#1F1F1F] dark:text-[#E3E3E3] group-hover:text-[#0B57D0] dark:group-hover:text-[#A8C7FA] truncate max-w-[165px] xl:max-w-[240px]">
                                                     {doc.name}
                                                 </p>
-                                                <p className="text-[11px] text-[#747775] dark:text-slate-500 mt-0.5">
+                                                <p className="text-[11px] text-[#747775] dark:text-[#9AA0A6] mt-0.5">
                                                     {doc.version} • {doc.size}
                                                 </p>
                                             </div>
@@ -79,56 +75,46 @@ export default function TopQueriedDocsTable({ totalFiles = 28, documents }: TopQ
                                     </td>
 
                                     {/* Department */}
-                                    <td className="py-3 px-3 text-gray-600 dark:text-slate-300 font-medium whitespace-nowrap">
-                                        <span className="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300 text-[11px]">
-                                            {doc.department || 'Chung'}
-                                        </span>
+                                    <td className="py-2.5 px-2 text-[#444746] dark:text-[#C4C7C5] font-normal whitespace-nowrap">
+                                        {doc.department || 'Chung'}
                                     </td>
 
                                     {/* RBAC Badge */}
-                                    <td className="py-3 px-3 text-center whitespace-nowrap">
-                                        <span
-                                            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
-                                                doc.rbac.type === 'confidential'
-                                                    ? 'bg-rose-50 text-rose-700 border-rose-200/60 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-900/50'
-                                                    : doc.rbac.type === 'restricted' || doc.rbac.type === 'internal'
-                                                    ? 'bg-amber-50 text-amber-700 border-amber-200/60 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-900/50'
-                                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-900/50'
-                                            }`}
-                                        >
-                                            {doc.rbac.type === 'confidential' && <Lock className="w-3 h-3 text-rose-600 dark:text-rose-400" />}
-                                            {(doc.rbac.type === 'restricted' || doc.rbac.type === 'internal') && <Shield className="w-3 h-3 text-amber-600 dark:text-amber-400" />}
-                                            {doc.rbac.type === 'public' && <Globe className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
-                                            {doc.rbac.label}
+                                    <td className="py-2.5 px-2 whitespace-nowrap">
+                                        <span className="inline-flex items-center gap-1.5 text-[12px] font-normal text-[#444746] dark:text-[#C4C7C5]">
+                                            {doc.rbac.type === 'confidential' && <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />}
+                                            {(doc.rbac.type === 'restricted' || doc.rbac.type === 'internal') && <Shield className="w-3.5 h-3.5 text-[#747775]" />}
+                                            {doc.rbac.type === 'public' && <Globe className="w-3.5 h-3.5 text-[#0B57D0] dark:text-[#A8C7FA]" />}
+                                            <span>{doc.rbac.label}</span>
                                         </span>
                                     </td>
 
                                     {/* RAG queries */}
-                                    <td className="py-3 px-3 text-right font-mono font-bold text-gray-900 dark:text-slate-100 text-xs">
+                                    <td className="py-2.5 px-2 text-right tabular-nums font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">
                                         {doc.ragQueries.toLocaleString()}
                                     </td>
 
                                     {/* Helpfulness */}
-                                    <td className="py-3 px-3 text-center whitespace-nowrap">
+                                    <td className="py-2.5 px-2 text-right whitespace-nowrap tabular-nums font-normal">
                                         {doc.helpfulness === 'N/A' ? (
-                                            <span className="text-gray-400 dark:text-slate-500 text-xs">Chưa có</span>
+                                            <span className="text-[#747775] text-[12px]">—</span>
                                         ) : (
-                                            <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200/50 dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-900/40">
+                                            <span className="text-[#0B57D0] dark:text-[#A8C7FA] text-[12.5px]">
                                                 {doc.helpfulness}
                                             </span>
                                         )}
                                     </td>
 
                                     {/* Action */}
-                                    <td className="py-3 px-4 text-right">
+                                    <td className="py-2.5 px-2.5 text-right">
                                         <button
                                             type="button"
                                             onClick={(e) => {
                                                 e.stopPropagation();
-                                                router.push('/files');
+                                                router.push(`/files?fileId=${doc.id}&fileName=${encodeURIComponent(doc.name)}`);
                                             }}
-                                            className="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-800 dark:hover:text-blue-400 transition-colors"
-                                            title="Xem chi tiết tài liệu"
+                                            className="p-1.5 rounded-full text-[#747775] hover:text-[#1F1F1F] hover:bg-[#E9EEF6] dark:hover:bg-neutral-700 dark:hover:text-[#E3E3E3] transition-colors cursor-pointer"
+                                            title="Mở tài liệu"
                                         >
                                             <Eye className="w-4 h-4" />
                                         </button>

@@ -63,13 +63,22 @@ public class AccessRequestService {
                 && !Objects.equals(requester.getCompany().getId(), user.getCompany().getId())) {
             return false;
         }
-        if (user.getRole() == UserRole.ADMIN || user.getRole() == UserRole.MANAGER) {
+        if (user.getRole() == UserRole.ADMIN) {
             return true;
         }
+        Long userDeptId = user.getDepartment() != null ? user.getDepartment().getId() : null;
         if (r.getFileId() != null) {
             FileItem file = fileItemRepository.findById(r.getFileId()).orElse(null);
-            if (file != null && file.getUploadedBy() != null && Objects.equals(file.getUploadedBy().getId(), user.getId())) {
-                return true;
+            if (file != null) {
+                if (file.getUploadedBy() != null && Objects.equals(file.getUploadedBy().getId(), user.getId())) {
+                    return true;
+                }
+                if (user.getRole() == UserRole.MANAGER && userDeptId != null
+                        && file.getOwnerDepartment() != null
+                        && Objects.equals(userDeptId, file.getOwnerDepartment().getId())
+                        && file.getVisibility() != com.xuancong.student_management.entity.enums.FileVisibility.PRIVATE) {
+                    return true;
+                }
             }
         }
         if (r.getFolderId() != null) {
@@ -77,6 +86,11 @@ public class AccessRequestService {
             if (folder != null) {
                 User owner = folder.getOwner() != null ? folder.getOwner() : folder.getCreatedBy();
                 if (owner != null && Objects.equals(owner.getId(), user.getId())) {
+                    return true;
+                }
+                if (user.getRole() == UserRole.MANAGER && userDeptId != null
+                        && folder.getDefaultDepartment() != null
+                        && Objects.equals(userDeptId, folder.getDefaultDepartment().getId())) {
                     return true;
                 }
             }

@@ -453,15 +453,26 @@ public class FolderService {
 
     public boolean isFolderAccessible(User user, Folder folder) {
         if (user == null || folder == null) return false;
+        if (folder.getCompany() != null && user.getCompany() != null
+                && !folder.getCompany().getId().equals(user.getCompany().getId())) {
+            return false;
+        }
         if (user.getRole() == UserRole.ADMIN) return true;
 
         if (isFolderOwnerOrCreator(folder, user.getId())) {
             return true;
         }
 
-        if (folder.getDefaultDepartment() != null && user.getDepartment() != null
-                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
-            return true;
+        // Kiểm tra DENY đích danh trước khi áp dụng mặc định phòng ban / toàn công ty
+        List<FolderPermission> directPerms = folderPermissionRepository.findByFolderId(folder.getId());
+        boolean explicitlyDenied = directPerms.stream().anyMatch(p ->
+                p.getLevel() == PermissionLevel.DENY && (
+                        (p.getSubjectType() == PermissionSubjectType.USER && user.getId().equals(p.getSubjectId()))
+                        || (p.getSubjectType() == PermissionSubjectType.DEPARTMENT && user.getDepartment() != null && user.getDepartment().getId().equals(p.getSubjectId()))
+                )
+        );
+        if (explicitlyDenied) {
+            return false;
         }
 
         if ("COMPANY_WIDE".equalsIgnoreCase(folder.getAccessScope())) {
@@ -469,6 +480,13 @@ public class FolderService {
                     && folder.getCompany().getId().equals(user.getCompany().getId())) {
                 return true;
             }
+        }
+
+        // Nếu thư mục không đặt RESTRICTED thì phòng ban mặc định được truy cập
+        if (!"RESTRICTED".equalsIgnoreCase(folder.getAccessScope())
+                && folder.getDefaultDepartment() != null && user.getDepartment() != null
+                && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
+            return true;
         }
 
         return hasAccessRecursive(user, folder);
@@ -986,6 +1004,10 @@ public class FolderService {
     @Transactional(readOnly = true)
     public boolean canUploadToFolder(User user, Folder folder) {
         if (user == null || folder == null) return false;
+        if (folder.getCompany() != null && user.getCompany() != null
+                && !folder.getCompany().getId().equals(user.getCompany().getId())) {
+            return false;
+        }
         if (user.getRole() == UserRole.ADMIN) return true;
 
         // Chủ sở hữu thư mục luôn có quyền upload/chỉnh sửa
@@ -994,7 +1016,8 @@ public class FolderService {
         }
 
         Folder current = folder;
-        while (current != null) {
+        Set<Long> visited = new HashSet<>();
+        while (current != null && visited.add(current.getId())) {
             // Chủ sở hữu của thư mục hiện tại hoặc thư mục cha luôn có quyền upload/chỉnh sửa
             if (isFolderOwnerOrCreator(current, user.getId())) {
                 return true;
@@ -1022,19 +1045,21 @@ public class FolderService {
 
             // 2. Nếu User không có cấu hình riêng, mới xét quyền của Phòng ban (DEPARTMENT)
             if (user.getDepartment() != null) {
-                boolean hasDeptEditor = permissions.stream().anyMatch(p ->
-                        p.getSubjectType() == PermissionSubjectType.DEPARTMENT
-                        && user.getDepartment().getId().equals(p.getSubjectId())
-                        && p.getLevel() == PermissionLevel.EDITOR
-                );
-                if (hasDeptEditor) return true;
+                java.util.Optional<FolderPermission> deptPerm = permissions.stream()
+                        .filter(p -> p.getSubjectType() == PermissionSubjectType.DEPARTMENT
+                                && user.getDepartment().getId().equals(p.getSubjectId()))
+                        .findFirst();
+                if (deptPerm.isPresent()) {
+                    return deptPerm.get().getLevel() == PermissionLevel.EDITOR;
+                }
             }
 
             current = current.getParent();
         }
 
-        // 3. Fallback: Phòng ban mặc định hoặc Toàn công ty (EDITOR)
-        if (folder.getDefaultDepartment() != null && user.getDepartment() != null
+        // 3. Fallback: Phòng ban mặc định (chỉ khi KHÔNG đặt RESTRICTED) hoặc Toàn công ty (EDITOR)
+        if (!"RESTRICTED".equalsIgnoreCase(folder.getAccessScope())
+                && folder.getDefaultDepartment() != null && user.getDepartment() != null
                 && folder.getDefaultDepartment().getId().equals(user.getDepartment().getId())) {
             return true;
         }

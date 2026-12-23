@@ -5,10 +5,12 @@ import com.xuancong.student_management.dto.user.UpdateProfileRequest;
 import com.xuancong.student_management.dto.user.UserCreateRequest;
 import com.xuancong.student_management.dto.user.UserResponse;
 import com.xuancong.student_management.entity.Company;
+import com.xuancong.student_management.entity.Department;
 import com.xuancong.student_management.entity.User;
 import com.xuancong.student_management.entity.enums.UserRole;
 import com.xuancong.student_management.entity.enums.UserStatus;
 import com.xuancong.student_management.repository.CompanyRepository;
+import com.xuancong.student_management.repository.DepartmentRepository;
 import com.xuancong.student_management.repository.RefreshTokenRepository;
 import com.xuancong.student_management.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +35,7 @@ public class UserManagementService {
 
     private final UserRepository userRepository;
     private final CompanyRepository companyRepository;
+    private final DepartmentRepository departmentRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final S3FileService s3FileService;
@@ -89,12 +92,79 @@ public class UserManagementService {
     }
 
     @Transactional
+    public UserResponse updateUser(Long id, java.util.Map<String, Object> body, User currentAdmin) {
+        Company company = resolveCurrentCompany();
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nhân viên"));
+
+        if (company != null && (user.getCompany() == null || !company.getId().equals(user.getCompany().getId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền thao tác với nhân viên của công ty khác");
+        }
+
+        if (body != null) {
+            if (body.containsKey("name")) {
+                String newName = body.get("name") != null ? String.valueOf(body.get("name")).trim() : "";
+                if (newName.isEmpty()) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Họ và tên không được để trống");
+                }
+                user.setName(newName);
+            }
+            if (body.containsKey("role") && body.get("role") != null) {
+                UserRole targetRole = parseRole(String.valueOf(body.get("role")));
+                if (currentAdmin != null && id.equals(currentAdmin.getId()) && targetRole != UserRole.ADMIN) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể tự hạ quyền Quản trị viên của chính mình");
+                }
+                user.setRole(targetRole);
+            }
+            if (body.containsKey("departmentId")) {
+                Object rawDept = body.get("departmentId");
+                if (rawDept == null || String.valueOf(rawDept).trim().isEmpty()) {
+                    user.setDepartment(null);
+                } else {
+                    Long deptId;
+                    try {
+                        deptId = Long.parseLong(String.valueOf(rawDept).trim());
+                    } catch (NumberFormatException ex) {
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Phòng ban không hợp lệ");
+                    }
+                    Department dept = departmentRepository.findById(deptId)
+                            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy phòng ban"));
+                    if (company != null && dept.getCompany() != null && !company.getId().equals(dept.getCompany().getId())) {
+                        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Phòng ban không thuộc công ty hiện tại");
+                    }
+                    user.setDepartment(dept);
+                }
+            }
+        }
+
+        return toResponse(userRepository.save(user));
+    }
+
+    @Transactional
+    public void resetPassword(Long id, String newPassword) {
+        Company company = resolveCurrentCompany();
+        User user = userRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nhân viên"));
+
+        if (company != null && (user.getCompany() == null || !company.getId().equals(user.getCompany().getId()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền thao tác với nhân viên của công ty khác");
+        }
+        if (newPassword == null || newPassword.trim().length() < 6) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải có ít nhất 6 ký tự");
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(newPassword.trim()));
+        userRepository.save(user);
+        refreshTokenRepository.deleteAllByUser(user);
+    }
+
+    @Transactional
     public UserResponse updateStatus(Long id, String status, User currentAdmin) {
         Company company = resolveCurrentCompany();
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy nhân viên"));
 
-        if (user.getCompany() != null && !company.getId().equals(user.getCompany().getId())) {
+        if (company != null && (user.getCompany() == null || !company.getId().equals(user.getCompany().getId()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền thao tác với nhân viên của công ty khác");
         }
 

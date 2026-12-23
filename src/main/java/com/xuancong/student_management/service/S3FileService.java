@@ -35,7 +35,10 @@ public class S3FileService {
     private final Path localStorageRoot = Paths.get("storage").toAbsolutePath().normalize();
 
     private String saveLocally(String relativeKey, byte[] bytes) throws IOException {
-        Path target = localStorageRoot.resolve(relativeKey).normalize();
+        Path target = localStorageRoot.resolve(relativeKey).toAbsolutePath().normalize();
+        if (!target.startsWith(localStorageRoot)) {
+            throw new IOException("Invalid local storage path");
+        }
         Files.createDirectories(target.getParent());
         Files.write(target, bytes);
         return target.toString();
@@ -44,8 +47,8 @@ public class S3FileService {
     private Path resolveLocalPath(String keyOrUrl) {
         if (keyOrUrl == null || keyOrUrl.isBlank()) return null;
         try {
-            Path p = Paths.get(keyOrUrl);
-            if (Files.exists(p) && Files.isRegularFile(p)) {
+            Path p = Paths.get(keyOrUrl).toAbsolutePath().normalize();
+            if (p.startsWith(localStorageRoot) && Files.exists(p) && Files.isRegularFile(p)) {
                 return p;
             }
         } catch (Exception ignored) {}
@@ -166,7 +169,30 @@ public class S3FileService {
                 .bucket(bucketName)
                 .key(key)
                 .build();
-        return s3Client.getObjectAsBytes(getObjectRequest).asByteArray();
+        try {
+            return s3Client.getObjectAsBytes(getObjectRequest).asByteArray();
+        } catch (Exception s3Ex) {
+            if (keyOrUrl.startsWith("http://") || keyOrUrl.startsWith("https://")) {
+                try {
+                    java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
+                            .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+                            .connectTimeout(Duration.ofSeconds(10))
+                            .build();
+                    java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
+                            .uri(java.net.URI.create(keyOrUrl))
+                            .timeout(Duration.ofSeconds(25))
+                            .GET()
+                            .build();
+                    java.net.http.HttpResponse<byte[]> resp = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                    if (resp.statusCode() >= 200 && resp.statusCode() < 300 && resp.body() != null) {
+                        return resp.body();
+                    }
+                } catch (Exception httpEx) {
+                    log.warn("Direct HTTP fallback download failed for {}: {}", keyOrUrl, httpEx.getMessage());
+                }
+            }
+            throw s3Ex;
+        }
     }
 
     public String generatePresignedUrl(String keyOrUrl, Duration expiration) {

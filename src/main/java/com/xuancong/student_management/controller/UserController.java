@@ -38,6 +38,30 @@ public class UserController {
         return ResponseEntity.status(HttpStatus.CREATED).body(userManagementService.create(request));
     }
 
+    @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<UserResponse> updateUser(
+            @PathVariable Long id,
+            @RequestBody Map<String, Object> body,
+            @AuthenticationPrincipal CustomUserDetails userDetails
+    ) {
+        return ResponseEntity.ok(userManagementService.updateUser(
+                id,
+                body,
+                userDetails != null ? userDetails.getUser() : null
+        ));
+    }
+
+    @PostMapping("/{id}/reset-password")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, String>> resetPassword(
+            @PathVariable Long id,
+            @RequestBody Map<String, String> body
+    ) {
+        userManagementService.resetPassword(id, body != null ? body.get("newPassword") : null);
+        return ResponseEntity.ok(Map.of("message", "Đặt lại mật khẩu thành công"));
+    }
+
     @PatchMapping("/{id}/status")
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<UserResponse> updateStatus(

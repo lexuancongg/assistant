@@ -26,8 +26,31 @@ const exportWeeklyDocxReport = (options: {
     qdrantStatus: string;
     generatedBy: string;
 }) => {
-    // Stub for exporting docx report
-    console.log('Exporting report:', options);
+    const today = new Date().toLocaleDateString('vi-VN');
+    const html = `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" lang="vi">
+<head><meta charset="utf-8"><title>Báo cáo tổng quan hệ thống</title></head>
+<body style="font-family: Arial, sans-serif; color: #1f1f1f; line-height: 1.6;">
+  <h2>Báo cáo tổng quan hệ thống — ${options.companyName}</h2>
+  <p>Ngày xuất: ${today} • Người xuất: ${options.generatedBy}</p>
+  <table border="1" cellpadding="8" cellspacing="0" style="border-collapse: collapse; width: 100%;">
+    <tr style="background: #f0f4f9;"><th>Chỉ số</th><th>Giá trị</th></tr>
+    <tr><td>Tổng số tài liệu</td><td>${options.totalFiles}</td></tr>
+    <tr><td>Tài liệu đã lập chỉ mục AI</td><td>${options.indexedFiles}</td></tr>
+    <tr><td>Độ chính xác RAG</td><td>${options.accuracy !== null ? `${options.accuracy}%` : 'Chưa có dữ liệu'}</td></tr>
+    <tr><td>Độ trễ phản hồi trung bình</td><td>${options.avgLatencyMs !== null ? `${options.avgLatencyMs} ms` : 'Chưa có dữ liệu'}</td></tr>
+    <tr><td>Trạng thái Qdrant</td><td>${options.qdrantStatus}</td></tr>
+  </table>
+</body></html>`;
+    const blob = new Blob(['\ufeff', html], { type: 'application/msword;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bao-cao-tong-quan-${new Date().toISOString().slice(0, 10)}.doc`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
 };
 
 export default function RagHeroBanner({
@@ -85,7 +108,11 @@ export default function RagHeroBanner({
                 <div className="space-y-1.5 min-w-0">
                     {/* Main Greeting */}
                     <h1 className="text-[20px] font-normal text-[#1F1F1F] dark:text-slate-100 tracking-normal">
-                        Chào buổi sáng{cleanName ? `, ${cleanName}` : ''}
+                        {(() => {
+                            const h = new Date().getHours();
+                            const greet = h < 12 ? 'Chào buổi sáng' : h < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
+                            return `${greet}${cleanName ? `, ${cleanName}` : ''}`;
+                        })()}
                     </h1>
 
                     {/* Status Badges */}

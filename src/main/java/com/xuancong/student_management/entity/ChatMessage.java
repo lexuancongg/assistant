@@ -40,6 +40,18 @@ public class ChatMessage {
     @Column(name = "latency_ms")
     private Integer latencyMs;
 
+    // Phản hồi chất lượng từ người dùng: UP (Hữu ích) / DOWN (Chưa chính xác)
+    @Column(name = "feedback", length = 16)
+    private String feedback;
+
+    // Điểm độ tin cậy nguồn trích dẫn (Groundedness Score từ 0.0 - 1.0)
+    @Column(name = "groundedness_score")
+    private Double groundednessScore;
+
+    // Ý định truy vấn được RouterAgent phân loại
+    @Column(name = "intent", length = 64)
+    private String intent;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 

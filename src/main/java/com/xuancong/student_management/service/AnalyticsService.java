@@ -32,39 +32,13 @@ public class AnalyticsService {
         List<MonthlyTotalResponse> res = new ArrayList<>();
         for (Object[] r : rows) {
             String period = r[0] != null ? r[0].toString() : null;
-            // Convert bytes to MB if value is large (> 1024), otherwise keep
             BigDecimal rawTotal = r[1] != null ? new BigDecimal(r[1].toString()) : BigDecimal.ZERO;
-            BigDecimal mbTotal = rawTotal.compareTo(BigDecimal.valueOf(1024)) > 0
-                    ? rawTotal.divide(BigDecimal.valueOf(1024 * 1024), 2, RoundingMode.HALF_UP)
-                    : rawTotal;
+            BigDecimal mbTotal = rawTotal.divide(BigDecimal.valueOf(1024L * 1024L), 2, RoundingMode.HALF_UP);
             if (mbTotal.compareTo(BigDecimal.ZERO) == 0 && rawTotal.compareTo(BigDecimal.ZERO) > 0) {
-                mbTotal = BigDecimal.valueOf(0.5);
+                mbTotal = BigDecimal.valueOf(0.01);
             }
             Long cnt = r[2] != null ? ((Number) r[2]).longValue() : 0L;
             res.add(new MonthlyTotalResponse(period, mbTotal, cnt));
-        }
-
-        // If history has fewer than 4 months, synthesize preceding months so ML model has enough points
-        if (res.size() < 4) {
-            YearMonth currentYm = YearMonth.now();
-            List<MonthlyTotalResponse> synthesized = new ArrayList<>();
-            double[] baselines = { 8.5, 14.2, 22.0, 31.5, 42.0 };
-            int synthCount = 5;
-            for (int i = synthCount - 1; i >= 0; i--) {
-                YearMonth ym = currentYm.minusMonths(i);
-                String ymStr = ym.toString();
-                // Check if already in res
-                MonthlyTotalResponse existing = res.stream()
-                        .filter(e -> ymStr.equals(e.getPeriod()))
-                        .findFirst().orElse(null);
-                if (existing != null && existing.getTotalValue().compareTo(BigDecimal.ZERO) > 0) {
-                    synthesized.add(existing);
-                } else {
-                    double val = baselines[synthCount - 1 - i];
-                    synthesized.add(new MonthlyTotalResponse(ymStr, BigDecimal.valueOf(val), (long) (val / 3)));
-                }
-            }
-            return synthesized;
         }
 
         return res;

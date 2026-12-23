@@ -59,16 +59,32 @@ class ChunkService:
 
         return all_chunks
 
+    @staticmethod
+    def _is_table_row(line: str) -> bool:
+        return line.count("|") >= 2
+
     def _chunk_normal_text(self, text: str) -> List[str]:
         sentences = self._split_sentences(text)
         chunks = []
         current_sentences = []
         current_len = 0
+        active_table_header: Optional[str] = None
+        non_table_streak = 0
 
         for sentence in sentences:
             s_clean = sentence.strip()
             if not s_clean:
                 continue
+
+            is_tbl = self._is_table_row(s_clean)
+            if is_tbl:
+                non_table_streak = 0
+                if active_table_header is None and not re.match(r"^[\|\s:\-]+$", s_clean):
+                    active_table_header = s_clean
+            else:
+                non_table_streak += 1
+                if non_table_streak >= 2:
+                    active_table_header = None
 
             # Chiều dài dự kiến khi thêm câu mới (cộng thêm dấu cách nếu không phải câu đầu)
             added_len = len(s_clean) + (1 if current_sentences else 0)
@@ -92,7 +108,12 @@ class ChunkService:
                     else:
                         break
 
-                current_sentences = overlap_sentences + [s_clean]
+                # Giữ tiêu đề cột bảng (Table-Header Preservation) khi bảng bị tách sang chunk mới
+                prefix: List[str] = []
+                if is_tbl and active_table_header and active_table_header not in overlap_sentences and active_table_header != s_clean:
+                    prefix = [active_table_header]
+
+                current_sentences = prefix + overlap_sentences + [s_clean]
                 current_len = sum(len(s) for s in current_sentences) + max(0, len(current_sentences) - 1)
 
         if current_sentences:
@@ -106,13 +127,15 @@ class ChunkService:
         """Cắt một sơ đồ rất dài nhưng luôn giữ lại tiêu đề sơ đồ cho từng chunk con."""
         lines = diagram_text.strip().split("\n")
         header = lines[0] if lines else ""
+        start_idx = 1
         if len(lines) > 1 and lines[1].startswith("---"):
             header += "\n" + lines[1]
+            start_idx = 2
 
         sub_chunks = []
         current_sub = header + "\n"
 
-        for line in lines[2:]:
+        for line in lines[start_idx:]:
             if len(current_sub) + len(line) + 1 <= self.size:
                 current_sub += line + "\n"
             else:
@@ -158,7 +181,7 @@ class ChunkService:
         img_path = None
         page_num = None
 
-        img_match = re.search(r'IMAGE_PATH:\s*([^\s\]]+)', first_line)
+        img_match = re.search(r'IMAGE_PATH:\s*([^\]]+)', first_line)
         if img_match:
             img_path = img_match.group(1).strip()
 

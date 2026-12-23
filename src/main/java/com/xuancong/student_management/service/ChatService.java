@@ -76,6 +76,50 @@ public class ChatService {
                             .stream()
                             .filter(f -> fileManagementService.hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
                             .toList();
+                    List<Long> msgIds = messages.stream().map(ChatMessage::getId).toList();
+                    java.util.Map<Long, List<MessageAnswerResponse.AgentTraceStepResponse>> traceMap = new java.util.HashMap<>();
+                    if (!msgIds.isEmpty()) {
+                        try {
+                            List<AgentExecutionTrace> allTraces = agentExecutionTraceRepository.findByMessage_IdInOrderByStepOrderAsc(msgIds);
+                            for (AgentExecutionTrace tr : allTraces) {
+                                Long mId = tr.getMessage() != null ? tr.getMessage().getId() : null;
+                                if (mId == null) continue;
+                                traceMap.computeIfAbsent(mId, k -> new ArrayList<>()).add(
+                                        new MessageAnswerResponse.AgentTraceStepResponse(
+                                                tr.getAgentName() != null ? tr.getAgentName().name() : "AGENT",
+                                                tr.getActionDescription(),
+                                                tr.getOutputPayload(),
+                                                "DONE"
+                                        )
+                                );
+                            }
+                        } catch (Exception ignored) {}
+                    }
+
+                    java.util.Map<Long, List<MessageAnswerResponse.SourceCitationResponse>> sourceMap = new java.util.HashMap<>();
+                    if (!msgIds.isEmpty()) {
+                        try {
+                            List<ChatMessageCitation> allCitations = chatCitationRepository.findByMessageIdInWithFile(msgIds);
+                            for (ChatMessageCitation c : allCitations) {
+                                Long mId = c.getMessage() != null ? c.getMessage().getId() : null;
+                                if (mId == null) continue;
+                                FileItem fi = c.getFile();
+                                sourceMap.computeIfAbsent(mId, k -> new ArrayList<>()).add(
+                                        new MessageAnswerResponse.SourceCitationResponse(
+                                                fi != null ? fi.getId() : null,
+                                                fi != null ? fi.getName() : "Tài liệu",
+                                                fi != null ? fi.getFileType() : null,
+                                                c.getChunkId(),
+                                                null,
+                                                c.getPageLabel(),
+                                                c.getSnippetContent(),
+                                                c.getScore() != null ? c.getScore().doubleValue() : null
+                                        )
+                                );
+                            }
+                        } catch (Exception ignored) {}
+                    }
+
                     return ChatSessionResponse.builder()
                             .session(session.getId().toString())
                             .messages(
@@ -85,6 +129,12 @@ public class ChatService {
                                                     .messageId(msg.getId())
                                                     .role(msg.getRole() != null ? msg.getRole().name() : "USER")
                                                     .content(resolveDocumentLinks(msg.getContent(), permittedFiles))
+                                                    .latencyMs(msg.getLatencyMs())
+                                                    .feedback(msg.getFeedback())
+                                                    .intent(msg.getIntent())
+                                                    .groundednessScore(msg.getGroundednessScore())
+                                                    .reasoningTrace(traceMap.getOrDefault(msg.getId(), List.of()))
+                                                    .sources(sourceMap.getOrDefault(msg.getId(), List.of()))
                                                     .build())
                                             .toList()
                             )
@@ -182,6 +232,9 @@ public class ChatService {
     @Transactional
     public OverviewResponse getOverview(OverviewRequest request) {
         User currentUser = getAuthenticatedUser();
+        if (currentUser == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Vui lòng đăng nhập");
+        }
         List<String> allowedDocumentIds = new ArrayList<>();
         String sourceName = request.getSourceName();
 
@@ -424,6 +477,7 @@ public class ChatService {
         List<String> availableFiles = new ArrayList<>();
         List<String> forbiddenFiles = new ArrayList<>();
         Map<String, String> documentNames = new java.util.LinkedHashMap<>();
+        Map<String, String> documentPaths = new java.util.LinkedHashMap<>();
         List<FileItem> permittedFiles = List.of();
 
         try {
@@ -502,6 +556,9 @@ public class ChatService {
                     allowedDocumentIds = List.of(singleFileId);
                     availableFiles.add(targetFile.getName());
                     documentNames.put(String.valueOf(targetFile.getId()), targetFile.getName());
+                    if (targetFile.getStoragePath() != null && !targetFile.getStoragePath().isBlank()) {
+                        documentPaths.put(String.valueOf(targetFile.getId()), targetFile.getStoragePath());
+                    }
                     if (targetFile.getFolder() != null) {
                         folderName = targetFile.getFolder().getName();
                     }
@@ -584,6 +641,9 @@ public class ChatService {
                 for (FileItem sf : scopedFiles) {
                     if (sf.getId() != null && sf.getName() != null) {
                         documentNames.put(String.valueOf(sf.getId()), sf.getName());
+                        if (sf.getStoragePath() != null && !sf.getStoragePath().isBlank()) {
+                            documentPaths.put(String.valueOf(sf.getId()), sf.getStoragePath());
+                        }
                     }
                 }
 
@@ -611,6 +671,9 @@ public class ChatService {
                 for (FileItem af : activeFiles) {
                     if (af.getId() != null && af.getName() != null) {
                         documentNames.put(String.valueOf(af.getId()), af.getName());
+                        if (af.getStoragePath() != null && !af.getStoragePath().isBlank()) {
+                            documentPaths.put(String.valueOf(af.getId()), af.getStoragePath());
+                        }
                     }
                 }
             }
@@ -648,6 +711,7 @@ public class ChatService {
                             .availableFiles(availableFiles)
                             .forbiddenFiles(forbiddenFiles)
                             .documentNames(documentNames)
+                            .documentPaths(documentPaths)
                             .build()
             );
         } catch (Exception e) {
@@ -666,6 +730,10 @@ public class ChatService {
         assistantMessage.setRole(ChatRole.ASSISTANT);
         assistantMessage.setContent(answerText);
         assistantMessage.setLatencyMs(latencyMs);
+        if (ragResponse != null) {
+            assistantMessage.setGroundednessScore(ragResponse.groundednessScore());
+            assistantMessage.setIntent(ragResponse.intent());
+        }
         chatMessageRepository.save(assistantMessage);
 
         // 1. Persist Reasoning Traces to DB
@@ -720,22 +788,29 @@ public class ChatService {
                     scoreVal = 0.0f;
                 }
 
+                String pageLabel = (sc.page_number() != null && sc.page_number() > 0)
+                        ? "Trang " + sc.page_number()
+                        : (sc.chunkIndex() != null ? "Đoạn " + (sc.chunkIndex() + 1) : "Trích dẫn");
                 if (file != null) {
                     ChatMessageCitation citation = new ChatMessageCitation();
                     citation.setMessage(assistantMessage);
                     citation.setFile(file);
                     citation.setChunkId(sc.chunkId() != null ? sc.chunkId() : "chunk-" + (sc.chunkIndex() != null ? sc.chunkIndex() : 1));
-                    citation.setPageLabel(sc.chunkIndex() != null ? "Đoạn " + sc.chunkIndex() : "Trích dẫn");
+                    citation.setPageLabel(pageLabel);
                     citation.setScore(scoreVal);
+                    citation.setSnippetContent(sc.content());
                     chatCitationRepository.save(citation);
                 }
 
                 sources.add(new MessageAnswerResponse.SourceCitationResponse(
                         docId != null ? docId : (file != null ? file.getId() : null),
+                        file != null ? file.getName() : null,
+                        file != null ? file.getFileType() : null,
                         sc.chunkId(),
                         sc.chunkIndex(),
+                        pageLabel,
                         sc.content(),
-                        sc.score()
+                        (double) scoreVal
                 ));
             }
         }
@@ -763,6 +838,24 @@ public class ChatService {
                 ragResponse != null ? ragResponse.groundednessScore() : null,
                 traces
         );
+    }
+
+    @Transactional
+    public void saveMessageFeedback(Long messageId, String feedback) {
+        User currentUser = getAuthenticatedUser();
+        ChatMessage msg = chatMessageRepository.findById(messageId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tin nhắn"));
+        if (currentUser != null && msg.getSession() != null && msg.getSession().getUser() != null
+                && !currentUser.getId().equals(msg.getSession().getUser().getId())
+                && currentUser.getRole() != com.xuancong.student_management.entity.enums.UserRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền đánh giá tin nhắn này");
+        }
+        String normalized = feedback != null ? feedback.trim().toUpperCase() : "";
+        if (!normalized.equals("UP") && !normalized.equals("DOWN")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Giá trị đánh giá chỉ hỗ trợ UP hoặc DOWN");
+        }
+        msg.setFeedback(normalized);
+        chatMessageRepository.save(msg);
     }
 
     private User getAuthenticatedUser() {

@@ -397,8 +397,8 @@ function FilesContent() {
         e.dataTransfer.effectAllowed = 'move';
 
         const dragBadge = document.createElement('div');
-        dragBadge.className = 'fixed -top-96 left-0 bg-[#0b57d0] text-white px-3.5 py-1.5 rounded-full shadow-2xl text-[12px] font-medium flex items-center gap-2 pointer-events-none z-[99999]';
-        dragBadge.innerHTML = `<span>📁</span> <span>Di chuyển ${idsToMove.length > 1 ? idsToMove.length + ' tệp' : file.name}</span>`;
+        dragBadge.className = 'fixed -top-96 left-0 bg-[#0b57d0] text-white px-3.5 py-1.5 rounded-full shadow-lg text-[12px] font-normal flex items-center gap-2 pointer-events-none z-[99999]';
+        dragBadge.textContent = `Di chuyển ${idsToMove.length > 1 ? idsToMove.length + ' tệp' : file.name}`;
         document.body.appendChild(dragBadge);
         e.dataTransfer.setDragImage(dragBadge, 15, 15);
         setTimeout(() => {
@@ -418,58 +418,74 @@ function FilesContent() {
                 toast.error('Không tìm thấy đường dẫn tệp để mở!');
                 return;
             }
-            const ext = (previewData?.fileType || file.fileType || '').toLowerCase();
-            const isDirectBrowserView = ['pdf', 'md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
-            if (isDirectBrowserView) {
-                if (targetUrl.includes('/api/v1/files/')) {
-                    const token = typeof window !== 'undefined'
-                        ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken'))
-                        : null;
-                    const res = await fetch(targetUrl, {
-                        headers: token ? { Authorization: `Bearer ${token}` } : {},
-                    });
-                    if (!res.ok) {
-                        throw new Error(`HTTP ${res.status}`);
-                    }
-                    const rawBlob = await res.blob();
-                    const mimeMap: Record<string, string> = {
-                        pdf: 'application/pdf',
-                        txt: 'text/plain; charset=utf-8',
-                        md: 'text/plain; charset=utf-8',
-                        markdown: 'text/plain; charset=utf-8',
-                        json: 'application/json; charset=utf-8',
-                        png: 'image/png',
-                        jpg: 'image/jpeg',
-                        jpeg: 'image/jpeg',
-                        webp: 'image/webp',
-                        gif: 'image/gif',
-                        svg: 'image/svg+xml',
-                    };
-                    const typedBlob = mimeMap[ext] ? new Blob([rawBlob], { type: mimeMap[ext] }) : rawBlob;
-                    const isText = ['txt', 'md', 'markdown', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css'].includes(ext);
-                    if (isText) {
-                        const textContent = await typedBlob.text();
-                        setPreviewModal({ id: file.id, name: file.name, ext, textContent });
-                    } else {
-                        const blobUrl = URL.createObjectURL(typedBlob);
-                        setPreviewModal({ id: file.id, name: file.name, ext, blobUrl });
-                    }
-                    toast.success('Đã mở tệp ' + file.name, { id: `preview-${file.id}` });
-                    return;
+            const ext = (previewData?.fileType || file.fileType || file.name.split('.').pop() || '').toLowerCase();
+            const isLocal = targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1') || targetUrl.startsWith('/');
+            const isImage = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+
+            // Nếu có URL S3 / Public HTTPS -> mở thẳng qua Google Docs Viewer
+            if (!isLocal) {
+                if (isImage) {
+                    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                    toast.success('Đã mở hình ảnh ' + file.name);
+                } else {
+                    const gDocsUrl = `https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`;
+                    window.open(gDocsUrl, '_blank', 'noopener,noreferrer');
+                    toast.success('Đã mở tài liệu trên Google Docs!');
                 }
-                window.open(targetUrl, '_blank', 'noopener,noreferrer');
-                toast.success('Đã mở tệp ' + file.name);
                 return;
             }
-            if (targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1')) {
-                toast('Tệp đang lưu cục bộ — đang mở bản xem trước chi tiết.', { id: `preview-local-${file.id}` });
-                handleRowClick(file);
-                setShowDetailsDrawer(true);
+
+            // Nếu tệp lưu cục bộ (localhost) -> Google Docs ngoài Internet không tải được localhost:
+            const isDirectLocalPreview = ['pdf', 'md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+            if (isDirectLocalPreview && targetUrl.includes('/api/v1/files/')) {
+                const token = typeof window !== 'undefined'
+                    ? (localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken'))
+                    : null;
+                const res = await fetch(targetUrl, {
+                    headers: token ? { Authorization: `Bearer ${token}` } : {},
+                });
+                if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                }
+                const rawBlob = await res.blob();
+                const mimeMap: Record<string, string> = {
+                    pdf: 'application/pdf',
+                    txt: 'text/plain; charset=utf-8',
+                    md: 'text/plain; charset=utf-8',
+                    markdown: 'text/plain; charset=utf-8',
+                    json: 'application/json; charset=utf-8',
+                    png: 'image/png',
+                    jpg: 'image/jpeg',
+                    jpeg: 'image/jpeg',
+                    webp: 'image/webp',
+                    gif: 'image/gif',
+                    svg: 'image/svg+xml',
+                };
+                const typedBlob = mimeMap[ext] ? new Blob([rawBlob], { type: mimeMap[ext] }) : rawBlob;
+                const isText = ['txt', 'md', 'markdown', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css'].includes(ext);
+                if (isText) {
+                    const textContent = await typedBlob.text();
+                    setPreviewModal({ id: file.id, name: file.name, ext, textContent });
+                } else {
+                    const blobUrl = URL.createObjectURL(typedBlob);
+                    setPreviewModal({ id: file.id, name: file.name, ext, blobUrl });
+                }
+                toast.success('Đã mở tệp ' + file.name, { id: `preview-${file.id}` });
                 return;
             }
-            const gDocsUrl = `https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`;
-            window.open(gDocsUrl, '_blank', 'noopener,noreferrer');
-            toast.success('Đã mở tài liệu trên Google Docs!');
+
+            // Fallback cho Office lưu cục bộ (.docx, .xlsx, .pptx) -> mở ngay bằng ONLYOFFICE Editor
+            const isOnlyOfficeSupported = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'csv', 'odt', 'ods', 'odp'].includes(ext);
+            if (isOnlyOfficeSupported) {
+                toast('Tệp lưu cục bộ — đang mở bằng ONLYOFFICE Editor.', { id: `preview-local-${file.id}` });
+                setOnlyOfficeModalFile(file);
+                return;
+            }
+
+            toast('Tệp đang lưu cục bộ — đang mở bản xem trước chi tiết.', { id: `preview-local-${file.id}` });
+            handleRowClick(file);
+            setShowDetailsDrawer(true);
+            return;
         } catch (err: any) {
             if (err?.message?.includes('HTTP 404')) {
                 toast.error('Không tìm thấy tệp vật lý trên hệ thống lưu trữ.', { id: `preview-404-${file.id}` });
@@ -884,7 +900,7 @@ function FilesContent() {
                         setCurrentUser({
                             name: parsed.name,
                             email: parsed.email,
-                            role: parsed.role ? parsed.role.replace('ROLE_', '') : 'ADMIN',
+                            role: parsed.role ? parsed.role.replace('ROLE_', '') : 'USER',
                             avatarUrl: parsed.avatarUrl || '',
                             department: dept ? { name: dept } : undefined,
                         });
@@ -898,13 +914,19 @@ function FilesContent() {
             .then((res) => res.json())
             .then((data) => {
                 if (data?.authenticated && data?.user) {
+                    let prevStored: any = {};
+                    try {
+                        const rawPrev = localStorage.getItem('user');
+                        if (rawPrev) prevStored = JSON.parse(rawPrev) || {};
+                    } catch {}
                     const verifiedUser = {
-                        id: data.user.id,
+                        ...prevStored,
+                        id: data.user.id ?? prevStored.id,
                         name: data.user.name,
                         email: data.user.email,
                         role: data.user.role ? data.user.role.replace('ROLE_', '') : 'USER',
-                        avatarUrl: data.user.avatarUrl || '',
-                        department: data.user.departmentName ? { name: data.user.departmentName } : undefined,
+                        avatarUrl: data.user.avatarUrl || prevStored.avatarUrl || '',
+                        department: data.user.departmentName ? { name: data.user.departmentName } : prevStored.department,
                     };
                     setCurrentUser(verifiedUser);
                     localStorage.setItem('user', JSON.stringify(verifiedUser));
@@ -2062,7 +2084,7 @@ function FilesContent() {
 
                             {/* 5. Tag Filter Chip */}
                             {uniqueTags.length > 0 && (
-                                <div className="relative">
+                                <div className="relative filter-dropdown-container">
                                     <button
                                         type="button"
                                         onClick={() => setOpenFilterDropdown(openFilterDropdown === 'tag' ? null : 'tag')}
@@ -3956,7 +3978,21 @@ function FilesContent() {
                                 </button>
                             </div>
                         </div>
-                        <div className="flex-1 overflow-auto bg-[#F8FAFD] dark:bg-[#131314] p-4 flex items-center justify-center">
+                        <div className="flex-1 overflow-auto bg-[#F8FAFD] dark:bg-[#131314] p-4 flex items-center justify-center relative">
+                            {/* Dynamic Security Watermark Overlay (chống chụp màn hình / truy vết rò rỉ nội bộ) */}
+                            <div
+                                aria-hidden="true"
+                                className="pointer-events-none select-none absolute inset-0 z-20 overflow-hidden grid grid-cols-3 grid-rows-3 place-items-center opacity-[0.11] dark:opacity-[0.14]"
+                            >
+                                {Array.from({ length: 9 }).map((_, wi) => (
+                                    <span
+                                        key={wi}
+                                        className="text-[12px] font-medium tracking-widest uppercase text-slate-800 dark:text-slate-200 -rotate-24 whitespace-nowrap"
+                                    >
+                                        {(currentUser?.email || 'enterprise-user') + ' • ' + new Date().toLocaleDateString('vi-VN') + ' • BẢO MẬT'}
+                                    </span>
+                                ))}
+                            </div>
                             {previewModal.textContent !== undefined ? (
                                 <pre className="w-full h-full overflow-auto bg-white dark:bg-[#1E1F20] border border-gray-200 dark:border-neutral-800 rounded-xl p-5 text-[13px] leading-relaxed text-[#1F1F1F] dark:text-neutral-200 whitespace-pre-wrap font-mono">
                                     {previewModal.textContent}

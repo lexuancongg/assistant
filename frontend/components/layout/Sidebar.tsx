@@ -162,12 +162,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
             .then((data) => {
                 if (data?.authenticated && data?.user) {
                     const role = (data.user.role || '').replace('ROLE_', '').toUpperCase();
-                    setUser({
-                        name: data.user.name || data.user.email || 'Người dùng',
+                    setUser((prev) => ({
+                        name: data.user.name || data.user.email || prev.name || 'Người dùng',
                         role,
-                        email: data.user.email || '',
-                        avatarUrl: data.user.avatarUrl || '',
-                    });
+                        email: data.user.email || prev.email || '',
+                        avatarUrl: data.user.avatarUrl || prev.avatarUrl || '',
+                    }));
                 }
             })
             .catch(() => {});
@@ -202,6 +202,31 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
     };
 
     const [pendingCount, setPendingCount] = useState<number>(0);
+    const [storageStats, setStorageStats] = useState<{
+        usedDisplay: string;
+        quotaDisplay: string;
+        percent: number;
+    } | null>(null);
+
+    const fetchStorageStats = useCallback(async () => {
+        try {
+            const res = await apiClient.get(`${API_ROOT}/api/v1/dashboard/stats`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const kpis = data?.kpis || data;
+            const usedGb = Number(kpis?.usedStorageGb ?? data?.usedStorageGb ?? 0);
+            const totalGb = Number(kpis?.totalStorageGb ?? data?.totalStorageGb ?? 100);
+            const usedDisplay =
+                kpis?.totalStorageText ||
+                data?.totalStorageText ||
+                (usedGb >= 1 ? `${usedGb.toFixed(1)} GB` : `${(usedGb * 1024).toFixed(1)} MB`);
+            const quotaDisplay = `${totalGb} GB`;
+            const pct = totalGb > 0 ? Math.min(100, (usedGb / totalGb) * 100) : 0;
+            setStorageStats({ usedDisplay, quotaDisplay, percent: pct });
+        } catch {
+            // ignore
+        }
+    }, []);
 
     const fetchPendingCount = useCallback(async () => {
         try {
@@ -228,6 +253,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
             fetchPendingCount();
         }
         loadSidebarFolderTree();
+        fetchStorageStats();
 
         const interval = canApproveRequests
             ? setInterval(() => {
@@ -238,7 +264,10 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
         const handleWs = () => {
             if (canApproveRequests) fetchPendingCount();
         };
-        const handleTreeUpdated = () => loadSidebarFolderTree();
+        const handleTreeUpdated = () => {
+            loadSidebarFolderTree();
+            fetchStorageStats();
+        };
 
         window.addEventListener('new_ws_notification', handleWs);
         window.addEventListener('folder_tree_updated', handleTreeUpdated);
@@ -248,7 +277,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
             window.removeEventListener('new_ws_notification', handleWs);
             window.removeEventListener('folder_tree_updated', handleTreeUpdated);
         };
-    }, [fetchPendingCount, loadSidebarFolderTree, user.role]);
+    }, [fetchPendingCount, loadSidebarFolderTree, fetchStorageStats, user.role]);
 
     // Auto-expand parents ONLY when activeFolderId is a specific subfolder (not root/all)
     useEffect(() => {
@@ -926,7 +955,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
 
                         <Link
                             href="/exploitation/knowledge"
-                            title={!isOpen ? 'Phân tích tri thức' : undefined}
+                            title={!isOpen ? 'Theo dõi hợp đồng' : undefined}
                             className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
@@ -936,12 +965,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                             }`}
                         >
                             <BarChart3 className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/knowledge') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
-                            {isOpen && <span className="truncate">Phân tích tri thức</span>}
+                            {isOpen && <span className="truncate">Theo dõi hợp đồng</span>}
                         </Link>
 
                         <Link
                             href="/exploitation/security"
-                            title={!isOpen ? 'Kiểm soát DLP & RBAC' : undefined}
+                            title={!isOpen ? 'Kiểm soát rò rỉ (DLP)' : undefined}
                             className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
@@ -951,12 +980,12 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                             }`}
                         >
                             <ShieldAlert className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/security') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
-                            {isOpen && <span className="truncate">Kiểm soát DLP &amp; RBAC</span>}
+                            {isOpen && <span className="truncate">Kiểm soát rò rỉ (DLP)</span>}
                         </Link>
 
                         <Link
                             href="/exploitation/digest"
-                            title={!isOpen ? 'Tổng hợp & Gắn nhãn' : undefined}
+                            title={!isOpen ? 'Gắn nhãn tự động' : undefined}
                             className={`flex items-center gap-2.5 py-1.5 rounded-full text-[12px] font-normal transition-colors ${
                                 isOpen ? 'px-3' : 'px-0 justify-center h-9 w-9 mx-auto'
                             } ${
@@ -966,7 +995,7 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                             }`}
                         >
                             <FolderKanban className={`w-4 h-4 shrink-0 ${pathname.startsWith('/exploitation/digest') ? 'text-[#001d35] dark:text-[#c2e7ff]' : 'text-[#444746] dark:text-slate-400'}`} />
-                            {isOpen && <span className="truncate">Tổng hợp &amp; Gắn nhãn</span>}
+                            {isOpen && <span className="truncate">Gắn nhãn tự động</span>}
                         </Link>
 
                         <Link
@@ -1071,19 +1100,48 @@ function SidebarContent({ isOpen, setIsOpen }: SidebarProps) {
                 </div>
             </nav>
 
-            {/* 3. Bottom: Storage quota card - Google Drive style */}
+            {/* 3. Bottom: Storage quota card - Google Drive style (real API data) */}
             {isOpen && (
                 <div className="px-4 pb-2.5">
                     <div className="pt-2.5 border-t border-gray-100 dark:border-slate-800/80">
-                        <div className="flex items-center gap-2 text-[#444746] dark:text-slate-300 font-medium text-[11.5px]">
-                            <HardDrive className="w-3.5 h-3.5 text-gray-500 dark:text-slate-400" />
-                            <span>Bộ nhớ</span>
+                        <div className="flex items-center justify-between text-[#444746] dark:text-slate-300 font-normal text-[11.5px]">
+                            <span className="inline-flex items-center gap-2">
+                                <HardDrive className="w-3.5 h-3.5 text-gray-500 dark:text-slate-400" />
+                                <span>Bộ nhớ</span>
+                            </span>
+                            {storageStats && storageStats.percent >= 80 && (
+                                <span
+                                    className={`text-[10px] ${
+                                        storageStats.percent >= 95
+                                            ? 'text-red-600 dark:text-red-400'
+                                            : 'text-amber-600 dark:text-amber-400'
+                                    }`}
+                                >
+                                    {storageStats.percent >= 95 ? 'Sắp đầy' : 'Cảnh báo'}
+                                </span>
+                            )}
                         </div>
                         <div className="w-full bg-gray-200 dark:bg-slate-700 rounded-full h-1 mt-2 overflow-hidden">
-                            <div className="bg-[#0b57d0] dark:bg-blue-400 h-full rounded-full transition-all" style={{ width: '2.5%' }} />
+                            <div
+                                className={`h-full rounded-full transition-all ${
+                                    (storageStats?.percent ?? 0) >= 95
+                                        ? 'bg-red-600 dark:bg-red-400'
+                                        : (storageStats?.percent ?? 0) >= 80
+                                        ? 'bg-amber-500 dark:bg-amber-400'
+                                        : 'bg-[#0b57d0] dark:bg-blue-400'
+                                }`}
+                                style={{
+                                    width: `${Math.max(
+                                        storageStats && storageStats.percent > 0 ? 2 : 0,
+                                        Math.min(100, storageStats?.percent ?? 0)
+                                    )}%`,
+                                }}
+                            />
                         </div>
                         <p className="text-[10.5px] text-gray-500 dark:text-slate-400 mt-1.5 font-normal">
-                            Đã sử dụng 2,51 GB trong tổng số 5 TB
+                            {storageStats
+                                ? `Đã sử dụng ${storageStats.usedDisplay} trong tổng số ${storageStats.quotaDisplay}`
+                                : 'Đang tải dung lượng...'}
                         </p>
                     </div>
                 </div>

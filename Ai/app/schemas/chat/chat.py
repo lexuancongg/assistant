@@ -41,6 +41,7 @@ class RagRequest(BaseModel):
     availableFiles: Optional[List[str]] = None
     forbiddenFiles: Optional[List[str]] = None
     documentNames: Optional[Dict[str, str]] = None
+    documentPaths: Optional[Dict[str, str]] = None
 
 
 class RagResponse(BaseModel):
@@ -68,6 +69,7 @@ class OverviewRequest(BaseModel):
     availableFiles: Optional[List[str]] = None
     forbiddenFiles: Optional[List[str]] = None
     documentNames: Optional[Dict[str, str]] = None
+    documentPaths: Optional[Dict[str, str]] = None
 
 
 class OverviewResponse(BaseModel):

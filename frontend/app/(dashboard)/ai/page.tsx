@@ -33,20 +33,25 @@ import {
     Menu,
     ArrowLeft,
     Clock,
+    ThumbsUp,
+    ThumbsDown,
+    ShieldCheck,
     Database,
     Layers,
     SlidersHorizontal,
     Share2,
     CheckCircle2,
-    Trash2
+    Trash2,
+    FileSearch
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { FileItemDto } from '@/services/files/fileManagementService';
 import forderService from '@/services/forder/forderService';
-import chatService, { ChatAskRequest, ChatMessageDto } from '@/services/chat/chatService';
+import chatService, { ChatAskRequest, ChatMessageDto, SourceCitationDto } from '@/services/chat/chatService';
 import { useSidebar } from '@/lib/sidebar-context';
 import OnlyOfficeEditorModal from '@/components/files/OnlyOfficeEditorModal';
+import EvidenceModal from '@/components/ai/EvidenceModal';
 
 export interface SourceItem {
     id: string | number;
@@ -197,6 +202,17 @@ function DriveAiContent() {
     // Preview file state
     const [previewFile, setPreviewFile] = useState<{ id: string | number; name: string; fileType?: string } | null>(null);
 
+    useEffect(() => {
+        if (!previewFile) return;
+        const ext = (previewFile.name || '').split('.').pop()?.toLowerCase() || '';
+        const isOnlyOfficeSupported = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'pdf', 'csv', 'odt', 'ods', 'odp'].includes(ext);
+        if (!isOnlyOfficeSupported) {
+            const targetUrl = `/files?fileId=${previewFile.id}&fileName=${encodeURIComponent(previewFile.name)}`;
+            setPreviewFile(null);
+            router.push(targetUrl);
+        }
+    }, [previewFile, router]);
+
     // AI Overview & Chat states
     const [executionMode] = useState<'AGENTIC_WORKFLOW' | 'STANDARD_RAG'>('AGENTIC_WORKFLOW');
     const [overviewSummary, setOverviewSummary] = useState<string>('');
@@ -205,8 +221,17 @@ function DriveAiContent() {
     const [messages, setMessages] = useState<(ChatMessageDto & { isError?: boolean })[]>([]);
     const [inputPrompt, setInputPrompt] = useState('');
     const [isGenerating, setIsGenerating] = useState(false);
+    const [thinkingStep, setThinkingStep] = useState(0);
+    const [streamingMsgIdx, setStreamingMsgIdx] = useState<number | null>(null);
+    const [streamingText, setStreamingText] = useState('');
     const [sessionId, setSessionId] = useState<string | number>(() => paramSessionId || `session_${Date.now()}`);
     const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+    const [expandedTraceMap, setExpandedTraceMap] = useState<Record<number, boolean>>({});
+    const [evidenceModalData, setEvidenceModalData] = useState<{
+        sources: SourceCitationDto[];
+        question?: string;
+        answer?: string;
+    } | null>(null);
 
     // Global Chat History Sessions (Tổng hợp toàn bộ nhật ký)
     const [chatSessions, setChatSessions] = useState<ChatHistorySession[]>([]);
@@ -217,6 +242,59 @@ function DriveAiContent() {
     const lastOverviewKeyRef = useRef<string>('');
     const selectRequestSeqRef = useRef<number>(0);
     const askRequestSeqRef = useRef<number>(0);
+    const streamTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+    const stopStreaming = () => {
+        if (streamTimerRef.current) {
+            clearInterval(streamTimerRef.current);
+            streamTimerRef.current = null;
+        }
+        setStreamingMsgIdx(null);
+        setStreamingText('');
+    };
+
+    const startTypewriterStream = (msgIndex: number, fullText: string) => {
+        stopStreaming();
+        if (!fullText) return;
+        setStreamingMsgIdx(msgIndex);
+        setStreamingText('');
+        let cursor = 0;
+        const stepSize = Math.max(4, Math.min(14, Math.ceil(fullText.length / 75)));
+        streamTimerRef.current = setInterval(() => {
+            cursor += stepSize;
+            if (cursor >= fullText.length) {
+                setStreamingText(fullText);
+                stopStreaming();
+            } else {
+                // Không cắt giữa chừng cú pháp markdown link [name](/files?...)
+                let nextPos = cursor;
+                const openBracket = fullText.lastIndexOf('[', nextPos);
+                const closeParen = fullText.indexOf(')', openBracket);
+                if (openBracket !== -1 && openBracket < nextPos && closeParen !== -1 && closeParen >= nextPos) {
+                    nextPos = closeParen + 1;
+                    cursor = nextPos;
+                }
+                setStreamingText(fullText.slice(0, nextPos));
+            }
+        }, 18);
+    };
+
+    useEffect(() => {
+        if (!isGenerating) {
+            setThinkingStep(0);
+            return;
+        }
+        const timer = setInterval(() => {
+            setThinkingStep((prev) => (prev + 1) % 3);
+        }, 1800);
+        return () => clearInterval(timer);
+    }, [isGenerating]);
+
+    useEffect(() => {
+        return () => {
+            if (streamTimerRef.current) clearInterval(streamTimerRef.current);
+        };
+    }, []);
 
     const syncSessionUrlAndStorage = (sid: string | number | null) => {
         try {
@@ -245,7 +323,7 @@ function DriveAiContent() {
             try {
                 const apiSessions = await chatService.listSessions().catch(() => []);
                 let loadedSessions: ChatHistorySession[] = [];
-                if (Array.isArray(apiSessions) && apiSessions.length > 0) {
+                if (Array.isArray(apiSessions)) {
                     loadedSessions = apiSessions.map((s) => ({
                         id: s.sessionId.toString(),
                         title: s.title || 'Cuộc trò chuyện',
@@ -256,15 +334,6 @@ function DriveAiContent() {
                         messageCount: s.messageCount || 0,
                     }));
                     setChatSessions(loadedSessions);
-                } else {
-                    const saved = localStorage.getItem('gemini_drive_chat_sessions_v2');
-                    if (saved) {
-                        const parsed = JSON.parse(saved);
-                        if (Array.isArray(parsed) && parsed.length > 0) {
-                            loadedSessions = parsed.filter((p: any) => !p.id?.toString().startsWith('sample_session_'));
-                            setChatSessions(loadedSessions);
-                        }
-                    }
                 }
 
                 // Restore active session on reload if URL has ?sessionId=... or localStorage has active session (when not explicitly navigating with folder/file)
@@ -275,8 +344,15 @@ function DriveAiContent() {
                     if (detail && Array.isArray(detail.messages)) {
                         const mapped: ChatMessageDto[] = detail.messages.map((m: any) => ({
                             id: m.id,
+                            messageId: m.messageId ?? m.id,
                             role: (m.role ? m.role.toUpperCase() : 'USER') as any,
                             content: m.content || '',
+                            intent: m.intent,
+                            groundednessScore: typeof m.groundednessScore === 'number' ? m.groundednessScore : undefined,
+                            reasoningTrace: Array.isArray(m.reasoningTrace) && m.reasoningTrace.length > 0 ? m.reasoningTrace : undefined,
+                            sources: Array.isArray(m.sources) && m.sources.length > 0 ? m.sources : undefined,
+                            latencyMs: typeof m.latencyMs === 'number' ? m.latencyMs : undefined,
+                            feedback: m.feedback ?? null,
                         }));
                         setSessionId(targetSessionId);
                         setMessages(mapped);
@@ -526,8 +602,15 @@ function DriveAiContent() {
             if (detail && Array.isArray(detail.messages)) {
                 const mapped: ChatMessageDto[] = detail.messages.map((m: any) => ({
                     id: m.id,
+                    messageId: m.messageId ?? m.id,
                     role: (m.role ? m.role.toUpperCase() : 'USER') as any,
                     content: m.content || '',
+                    intent: m.intent,
+                    groundednessScore: typeof m.groundednessScore === 'number' ? m.groundednessScore : undefined,
+                    reasoningTrace: Array.isArray(m.reasoningTrace) && m.reasoningTrace.length > 0 ? m.reasoningTrace : undefined,
+                    sources: Array.isArray(m.sources) && m.sources.length > 0 ? m.sources : undefined,
+                    latencyMs: typeof m.latencyMs === 'number' ? m.latencyMs : undefined,
+                    feedback: m.feedback ?? null,
                 }));
                 setMessages(mapped);
                 setChatSessions((prev) =>
@@ -642,7 +725,9 @@ function DriveAiContent() {
                 history: historyPayload,
             };
 
+            const askStartMs = Date.now();
             const res = await chatService.ask(askReq);
+            const latencyMs = Date.now() - askStartMs;
             if (reqSeq !== askRequestSeqRef.current) return;
 
             // Cập nhật lại sessionId từ Backend & đồng bộ lên URL để F5 không bị mất phiên
@@ -655,11 +740,20 @@ function DriveAiContent() {
             }
 
             const aiMsg: ChatMessageDto = {
+                messageId: res.messageId,
                 role: 'ASSISTANT',
                 content: res.answer || 'Xin lỗi, tôi không thể xử lý câu trả lời lúc này.',
+                intent: res.intent,
+                mode: res.mode || executionMode,
+                groundednessScore: typeof res.groundednessScore === 'number' ? res.groundednessScore : undefined,
+                reasoningTrace: Array.isArray(res.reasoningTrace) ? res.reasoningTrace : undefined,
+                sources: Array.isArray(res.sources) && res.sources.length > 0 ? res.sources : undefined,
+                latencyMs,
+                feedback: null,
             };
             const finalMsgs = [...currentMessagesWithUser, aiMsg];
             setMessages(finalMsgs);
+            startTypewriterStream(finalMsgs.length - 1, aiMsg.content);
             saveConversationToHistory(query, finalMsgs, returnedSessionId || sessionId);
         } catch (err: any) {
             if (reqSeq !== askRequestSeqRef.current) return;
@@ -1151,27 +1245,233 @@ function DriveAiContent() {
                                                                 ),
                                                             }}
                                                         >
-                                                            {formatMarkdownContent(msg.content, allFiles)}
+                                                            {formatMarkdownContent(
+                                                                streamingMsgIdx === index ? streamingText : msg.content,
+                                                                allFiles
+                                                            )}
                                                         </ReactMarkdown>
+                                                        {streamingMsgIdx === index && (
+                                                            <span className="inline-block w-1.5 h-4 bg-[#0b57d0] dark:bg-sky-400 align-middle ml-0.5 animate-pulse" />
+                                                        )}
                                                     </div>
                                                 )}
 
-                                                {/* Action buttons for AI messages */}
-                                                {!isUser && (
-                                                    <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-gray-200/60 dark:border-slate-700/60 text-gray-400">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleCopy(msg.content, index)}
-                                                            className="p-1.5 hover:bg-gray-200/60 dark:hover:bg-slate-700 hover:text-gray-700 dark:hover:text-slate-200 rounded-lg transition"
-                                                            title="Sao chép nội dung"
-                                                        >
-                                                            {copiedIndex === index ? (
-                                                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                                                            ) : (
-                                                                <Copy className="w-3.5 h-3.5" />
-                                                            )}
-                                                        </button>
+                                                {/* Action buttons + AI Transparency (Reasoning Trace & Groundedness) & Feedback */}
+                                                {!isUser && streamingMsgIdx !== index && (
+                                                    <div className="mt-3 pt-2.5 border-t border-gray-200/60 dark:border-slate-700/60">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2 text-gray-400">
+                                                            <div className="flex items-center gap-1">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => handleCopy(msg.content, index)}
+                                                                    className="p-1.5 hover:bg-gray-200/60 dark:hover:bg-slate-700 hover:text-gray-700 dark:hover:text-slate-200 rounded-lg transition cursor-pointer"
+                                                                    title="Sao chép nội dung"
+                                                                >
+                                                                    {copiedIndex === index ? (
+                                                                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                                                    ) : (
+                                                                        <Copy className="w-3.5 h-3.5" />
+                                                                    )}
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={async () => {
+                                                                        setMessages((prev) =>
+                                                                            prev.map((m, i) => (i === index ? { ...m, feedback: 'UP' } : m))
+                                                                        );
+                                                                        if (msg.messageId && /^\d+$/.test(String(msg.messageId))) {
+                                                                            try {
+                                                                                await chatService.submitFeedback(msg.messageId, 'UP');
+                                                                            } catch {}
+                                                                        }
+                                                                        toast.success('Đã ghi nhận phản hồi hữu ích');
+                                                                    }}
+                                                                    className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                                                        msg.feedback === 'UP'
+                                                                            ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                                                                            : 'hover:bg-gray-200/60 dark:hover:bg-slate-700 hover:text-gray-700 dark:hover:text-slate-200'
+                                                                    }`}
+                                                                    title="Câu trả lời hữu ích"
+                                                                >
+                                                                    <ThumbsUp className="w-3.5 h-3.5" />
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={async () => {
+                                                                        setMessages((prev) =>
+                                                                            prev.map((m, i) => (i === index ? { ...m, feedback: 'DOWN' } : m))
+                                                                        );
+                                                                        if (msg.messageId && /^\d+$/.test(String(msg.messageId))) {
+                                                                            try {
+                                                                                await chatService.submitFeedback(msg.messageId, 'DOWN');
+                                                                            } catch {}
+                                                                        }
+                                                                        toast('Đã ghi nhận phản hồi để cải thiện AI');
+                                                                    }}
+                                                                    className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                                                        msg.feedback === 'DOWN'
+                                                                            ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400'
+                                                                            : 'hover:bg-gray-200/60 dark:hover:bg-slate-700 hover:text-gray-700 dark:hover:text-slate-200'
+                                                                    }`}
+                                                                    title="Chưa chính xác"
+                                                                >
+                                                                    <ThumbsDown className="w-3.5 h-3.5" />
+                                                                </button>
 
+                                                                {Array.isArray(msg.sources) && msg.sources.length > 0 && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            const prevUserMsg =
+                                                                                index > 0 &&
+                                                                                (messages[index - 1]?.role === 'USER' ||
+                                                                                    messages[index - 1]?.role === 'user')
+                                                                                    ? messages[index - 1].content
+                                                                                    : undefined;
+                                                                            setEvidenceModalData({
+                                                                                sources: msg.sources || [],
+                                                                                question: prevUserMsg,
+                                                                                answer: msg.content,
+                                                                            });
+                                                                        }}
+                                                                        className="p-1.5 rounded-lg text-[#5F6368] dark:text-slate-400 hover:bg-gray-200/60 dark:hover:bg-slate-700 hover:text-[#1F1F1F] dark:hover:text-slate-200 transition cursor-pointer"
+                                                                        title={`Xem bằng chứng (${msg.sources.length} đoạn trích dẫn)`}
+                                                                    >
+                                                                        <FileSearch className="w-3.5 h-3.5" />
+                                                                    </button>
+                                                                )}
+
+                                                                {(typeof msg.groundednessScore === 'number' ||
+                                                                    (msg.reasoningTrace && msg.reasoningTrace.length > 0)) && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() =>
+                                                                            setExpandedTraceMap((prev) => ({
+                                                                                ...prev,
+                                                                                [index]: !prev[index],
+                                                                            }))
+                                                                        }
+                                                                        className={`p-1.5 rounded-lg transition cursor-pointer ${
+                                                                            expandedTraceMap[index]
+                                                                                ? 'bg-gray-200/80 dark:bg-slate-700 text-[#1F1F1F] dark:text-slate-100'
+                                                                                : 'text-[#5F6368] dark:text-slate-400 hover:bg-gray-200/60 dark:hover:bg-slate-700 hover:text-[#1F1F1F] dark:hover:text-slate-200'
+                                                                        }`}
+                                                                        title={
+                                                                            typeof msg.groundednessScore === 'number'
+                                                                                ? `Độ tin cậy ${Math.round(msg.groundednessScore * 100)}% • Xem cách AI kiểm chứng`
+                                                                                : 'Xem cách AI kiểm chứng'
+                                                                        }
+                                                                    >
+                                                                        <ShieldCheck className="w-3.5 h-3.5" />
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+
+                                                        {expandedTraceMap[index] && (
+                                                            <div className="mt-2.5 p-4 rounded-2xl bg-white dark:bg-[#1e1f20] border border-[#e0e3eb] dark:border-slate-700/80 text-[12.5px] space-y-3">
+                                                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#f1f3f4] dark:border-slate-800">
+                                                                    <div className="flex items-center gap-2">
+                                                                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                                                        <span className="font-medium text-[#1f1f1f] dark:text-slate-100">
+                                                                            Quy trình tìm kiếm &amp; kiểm chứng
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="flex items-center gap-2.5 text-[12px] text-[#5f6368] dark:text-slate-400">
+                                                                        {typeof msg.groundednessScore === 'number' && (
+                                                                            <span className="font-medium text-[#1f1f1f] dark:text-slate-200">
+                                                                                Độ tin cậy {Math.round(msg.groundednessScore * 100)}%
+                                                                            </span>
+                                                                        )}
+                                                                        {msg.latencyMs && (
+                                                                            <span>
+                                                                                • {(msg.latencyMs / 1000).toFixed(1)} giây
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                                {Array.isArray(msg.reasoningTrace) && msg.reasoningTrace.length > 0 && (
+                                                                    <ol className="relative space-y-3 pl-1">
+                                                                        {msg.reasoningTrace.map((step, si) => {
+                                                                            const rawText = (step.outputSummary || step.details || '').trim();
+                                                                            const rawLower = rawText.toLowerCase();
+                                                                            const rawAction = (step.action || '').toLowerCase();
+                                                                            const rawName = (step.agentName || step.step || '').toLowerCase();
+
+                                                                            // Nhận diện đúng tên từng bước theo cả nội dung lẫn tên agent (không bị trùng tiêu đề)
+                                                                            let friendlyTitle = `Bước ${si + 1}`;
+                                                                            let cleanDesc = rawText;
+
+                                                                            if (rawLower.includes('metadata:') || rawAction.includes('danh mục') || rawName.includes('catalog')) {
+                                                                                friendlyTitle = 'Xác định phạm vi tài liệu';
+                                                                                cleanDesc = rawText
+                                                                                    .replace(/^Đã nạp metadata:\s*/i, 'Đang tìm trong: ')
+                                                                                    .replace(/,\s*0 thư mục con/i, '');
+                                                                            } else if (rawLower.includes('phân loại ý định') || rawAction.includes('ý định')) {
+                                                                                friendlyTitle = 'Hiểu yêu cầu của bạn';
+                                                                                const analysisMatch = rawText.match(/Phân tích:\s*(.+)$/i);
+                                                                                const parenMatch = rawText.match(/\(([^)]+)\)/);
+                                                                                cleanDesc = analysisMatch
+                                                                                    ? analysisMatch[1].trim()
+                                                                                    : parenMatch
+                                                                                        ? parenMatch[1].trim()
+                                                                                        : 'Phân tích câu hỏi để chọn đúng nhóm tài liệu cần tra cứu.';
+                                                                            } else if (rawLower.includes('ứng viên') || rawLower.includes('tìm thấy') || rawName.includes('retrieval')) {
+                                                                                friendlyTitle = 'Tìm kiếm trong kho tài liệu';
+                                                                                cleanDesc = rawText
+                                                                                    .replace(/đoạn văn bản ứng viên/i, 'đoạn nội dung liên quan')
+                                                                                    .replace(/\(áp dụng RBAC với\s*/i, '(trong phạm vi ')
+                                                                                    .replace(/\(trong phạm vi\s*/i, '(trong phạm vi ');
+                                                                            } else if (rawLower.includes('chọn lọc') || rawLower.includes('top ') || rawName.includes('rerank')) {
+                                                                                friendlyTitle = 'Chọn các đoạn sát câu hỏi nhất';
+                                                                                cleanDesc = rawText
+                                                                                    .replace(/Chọn lọc ra Top\s*(\d+)\s*đoạn văn bản tối ưu[^(.]+/i, 'Giữ lại $1 đoạn nội dung sát câu hỏi nhất')
+                                                                                    .replace(/\s*\(Điểm tương đồng cao nhất:[^)]+\)/i, '')
+                                                                                    .trim();
+                                                                                if (!cleanDesc.endsWith('.')) cleanDesc += '.';
+                                                                            } else if (rawName.includes('tabular') || rawLower.includes('bảng tính') || rawLower.includes('pandas')) {
+                                                                                friendlyTitle = 'Phân tích trực tiếp dữ liệu bảng tính';
+                                                                                cleanDesc = rawText;
+                                                                            } else if (rawName.includes('selfcorrection') || rawLower.includes('hiệu đính')) {
+                                                                                friendlyTitle = 'Tự động hiệu đính câu trả lời theo nguồn gốc';
+                                                                                cleanDesc = rawText;
+                                                                            } else if (rawLower.includes('groundedness') || rawLower.includes('khớp nguồn') || rawLower.includes('chính xác') || rawName.includes('fact')) {
+                                                                                friendlyTitle = 'Đối chiếu kiểm chứng độ chính xác';
+                                                                                cleanDesc = rawText
+                                                                                    .replace(/Groundedness Score:\s*([\d.]+)%\.?\s*/i, 'Mức độ khớp tài liệu gốc: $1%. ')
+                                                                                    .replace(/trong ngữ cảnh nguồn/i, 'trong tài liệu gốc');
+                                                                            }
+
+                                                                            const isLast = si === (msg.reasoningTrace?.length || 0) - 1;
+
+                                                                            return (
+                                                                                <li key={si} className="relative flex items-start gap-3">
+                                                                                    {!isLast && (
+                                                                                        <span
+                                                                                            aria-hidden="true"
+                                                                                            className="absolute left-[9px] top-5 bottom-[-14px] w-px bg-[#e8eaed] dark:bg-slate-700"
+                                                                                        />
+                                                                                    )}
+                                                                                    <span className="relative z-10 w-5 h-5 rounded-full bg-[#f1f3f4] dark:bg-slate-800 text-[#444746] dark:text-slate-300 text-[11px] font-medium flex items-center justify-center shrink-0 mt-0.5">
+                                                                                        {si + 1}
+                                                                                    </span>
+                                                                                    <div className="min-w-0 flex-1">
+                                                                                        <div className="font-medium text-[#1f1f1f] dark:text-slate-100 leading-snug">
+                                                                                            {friendlyTitle}
+                                                                                        </div>
+                                                                                        {cleanDesc && (
+                                                                                            <p className="text-[#5f6368] dark:text-slate-400 text-[12px] mt-0.5 leading-relaxed">
+                                                                                                {cleanDesc}
+                                                                                            </p>
+                                                                                        )}
+                                                                                    </div>
+                                                                                </li>
+                                                                            );
+                                                                        })}
+                                                                    </ol>
+                                                                )}
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 )}
                                             </div>
@@ -1185,6 +1485,13 @@ function DriveAiContent() {
                                             <div className="absolute inset-0 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
                                             <GeminiDiamondIcon className="w-3.5 h-3.5 text-gray-500 dark:text-gray-400" />
                                         </div>
+                                        <span className="text-[12.5px] text-[#5f6368] dark:text-slate-400">
+                                            {[
+                                                'Đang phân tích câu hỏi...',
+                                                'Đang tìm kiếm & đối chiếu tài liệu...',
+                                                'Đang tổng hợp và kiểm chứng độ chính xác...',
+                                            ][thinkingStep]}
+                                        </span>
                                     </div>
                                 )}
                             </div>
@@ -1227,18 +1534,37 @@ function DriveAiContent() {
                                         <Folder className="w-4 h-4 text-gray-600 dark:text-slate-300" />
                                     </button>
 
-                                    <button
-                                        type="button"
-                                        onClick={() => handleSendPrompt()}
-                                        disabled={!inputPrompt.trim() || isGenerating}
-                                        className={`w-7 h-7 rounded-full flex items-center justify-center transition cursor-pointer ${
-                                            inputPrompt.trim() && !isGenerating
-                                                ? 'bg-[#0b57d0] hover:bg-blue-700 text-white shadow-xs'
-                                                : 'bg-gray-200 dark:bg-slate-700 text-gray-400 cursor-not-allowed'
-                                        }`}
-                                    >
-                                        <ArrowUp className="w-4 h-4" />
-                                    </button>
+                                    {isGenerating || streamingMsgIdx !== null ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (isGenerating) {
+                                                    askRequestSeqRef.current += 1;
+                                                    setIsGenerating(false);
+                                                    toast('Đã dừng chờ phản hồi AI');
+                                                } else {
+                                                    stopStreaming();
+                                                }
+                                            }}
+                                            title="Dừng tạo câu trả lời"
+                                            className="w-7 h-7 rounded-full flex items-center justify-center bg-[#1F1F1F] hover:bg-[#3C4043] dark:bg-slate-200 dark:hover:bg-white text-white dark:text-[#1F1F1F] transition cursor-pointer shadow-xs"
+                                        >
+                                            <span className="w-2.5 h-2.5 rounded-[2px] bg-current" />
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSendPrompt()}
+                                            disabled={!inputPrompt.trim()}
+                                            className={`w-7 h-7 rounded-full flex items-center justify-center transition cursor-pointer ${
+                                                inputPrompt.trim()
+                                                    ? 'bg-[#0b57d0] hover:bg-blue-700 text-white shadow-xs'
+                                                    : 'bg-gray-200 dark:bg-slate-700 text-gray-400 cursor-not-allowed'
+                                            }`}
+                                        >
+                                            <ArrowUp className="w-4 h-4" />
+                                        </button>
+                                    )}
                                 </div>
                             </div>
 
@@ -1407,13 +1733,32 @@ function DriveAiContent() {
                 </div>
             )}
 
-            {/* ONLYOFFICE / Document Preview Modal */}
-            {previewFile && (
-                <OnlyOfficeEditorModal
-                    file={previewFile}
-                    onClose={() => setPreviewFile(null)}
+            {/* Evidence / Citation Verification Modal */}
+            {evidenceModalData && (
+                <EvidenceModal
+                    sources={evidenceModalData.sources}
+                    question={evidenceModalData.question}
+                    answer={evidenceModalData.answer}
+                    onClose={() => setEvidenceModalData(null)}
+                    onOpenFile={(fileId) => {
+                        setEvidenceModalData(null);
+                        router.push(`/files?fileId=${fileId}`);
+                    }}
                 />
             )}
+
+            {/* ONLYOFFICE / Document Preview Modal (chỉ mở OnlyOffice cho file Office/PDF; file .md/.txt/ảnh điều hướng qua useEffect) */}
+            {previewFile && (() => {
+                const ext = (previewFile.name || '').split('.').pop()?.toLowerCase() || '';
+                const isOnlyOfficeSupported = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'pdf', 'csv', 'odt', 'ods', 'odp'].includes(ext);
+                if (!isOnlyOfficeSupported) return null;
+                return (
+                    <OnlyOfficeEditorModal
+                        file={previewFile}
+                        onClose={() => setPreviewFile(null)}
+                    />
+                );
+            })()}
         </div>
     );
 }

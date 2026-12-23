@@ -93,4 +93,14 @@ public class ChatController {
                 this.chatService.questionAnswer(chatRequest)
         );
     }
+
+    @PostMapping("/messages/{messageId}/feedback")
+    public ResponseEntity<java.util.Map<String, Object>> submitFeedback(
+            @PathVariable Long messageId,
+            @RequestBody java.util.Map<String, String> body
+    ) {
+        String fb = body != null ? body.get("feedback") : null;
+        this.chatService.saveMessageFeedback(messageId, fb);
+        return ResponseEntity.ok(java.util.Map.of("messageId", messageId, "feedback", fb != null ? fb : ""));
+    }
 }

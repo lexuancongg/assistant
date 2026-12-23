@@ -95,6 +95,18 @@ class AIExtractResult:
     confidence: float = 0.0
 
 
+import calendar
+from datetime import date
+
+_CONTRACT_SIGNALS = (
+    "hợp đồng", "hop dong", "contract", "agreement", "bên a", "bên b",
+    "party a", "party b", "điều 1", "thỏa thuận", "thoa thuan", "nda", "phụ lục",
+)
+_INVOICE_SIGNALS = (
+    "hóa đơn", "hoa don", "invoice", "gtgt", "vat", "mã số thuế", "tax code", "biên lai", "phiếu thu",
+)
+
+
 def _clean_numeric_str(val: Optional[str]) -> Optional[str]:
     if not val:
         return None
@@ -107,10 +119,57 @@ def _clean_numeric_str(val: Optional[str]) -> Optional[str]:
 
 
 def _clean_date_str(val: Optional[str]) -> Optional[str]:
+    """Chuẩn hóa mọi định dạng ngày phổ biến (ISO, dd/MM/yyyy, ngày dd tháng MM năm yyyy) sang yyyy-MM-dd."""
     if not val:
         return None
     s = str(val).strip()
-    return s if _DATE_RE.match(s) else None
+    if _DATE_RE.match(s):
+        return s[:10]
+    # dd/MM/yyyy hoặc dd-MM-yyyy hoặc dd.MM.yyyy
+    m = re.match(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$", s)
+    if m:
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    # "ngày 15 tháng 01 năm 2027"
+    m_vn = re.search(r"ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})", s, re.IGNORECASE)
+    if m_vn:
+        d, mo, y = int(m_vn.group(1)), int(m_vn.group(2)), int(m_vn.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    return None
+
+
+def _add_months_iso(start_iso: str, months: int) -> Optional[str]:
+    try:
+        y, m, d = [int(x) for x in start_iso[:10].split("-")]
+        total_m = (y * 12 + (m - 1)) + months
+        ny, nm = divmod(total_m, 12)
+        nm += 1
+        nd = min(d, calendar.monthrange(ny, nm)[1])
+        return date(ny, nm, nd).isoformat()
+    except Exception:
+        return None
+
+
+def _is_value_grounded_in_text(val: Optional[str], source_text: str) -> bool:
+    """Xác thực ngược: đảm bảo mã số / số tiền AI bóc tách thực sự có căn cứ trong văn bản gốc."""
+    if not val or not source_text:
+        return False
+    raw = str(val).strip()
+    if raw.lower() in source_text.lower():
+        return True
+    digits = re.sub(r"\D", "", raw)
+    if not digits:
+        return True
+    src_digits_only = re.sub(r"[.,\s]", "", source_text)
+    if digits in src_digits_only:
+        return True
+    # Trường hợp viết tắt "35 triệu" -> 35000000 hoặc "420 triệu" -> 420000000
+    trimmed_zeros = digits.rstrip("0")
+    if len(trimmed_zeros) >= 2 and trimmed_zeros in src_digits_only:
+        return True
+    return False
 
 
 class OpenAIService:
@@ -179,20 +238,61 @@ Nhiệm vụ:
 
         metadata: Dict[str, Any] = {}
         doc_type = validated.documentType
+        conf = max(0.0, min(1.0, float(validated.confidence or 0.0)))
+        text_lower = (text or "").lower()
 
+        # Tầng 1 — Sàng lọc chống phân loại nhầm bằng dấu hiệu pháp lý thực tế trong văn bản
+        if doc_type == "contract" and not any(sig in text_lower for sig in _CONTRACT_SIGNALS):
+            logger.info("Downgrading false-positive CONTRACT to OTHER (no contract signals in text)")
+            doc_type = "other"
+        elif doc_type == "invoice" and not any(sig in text_lower for sig in _INVOICE_SIGNALS):
+            logger.info("Downgrading false-positive INVOICE to OTHER (no invoice signals in text)")
+            doc_type = "other"
+
+        # Tầng 3 — Hậu kiểm xác thực bằng code Python thuần (chuẩn hóa ngày, tính ngày hết hạn, chống bịa số)
         if doc_type == "contract" and validated.contractFields is not None:
             cf = validated.contractFields.model_dump()
             for dk in ("signedDate", "startDate", "endDate"):
                 cf[dk] = _clean_date_str(cf.get(dk))
+
+            # Tự tính endDate chính xác bằng code nếu văn bản ghi startDate + durationMonths mà thiếu endDate
+            if cf.get("startDate") and not cf.get("endDate") and cf.get("durationMonths"):
+                m_digits = re.sub(r"\D", "", str(cf.get("durationMonths")))
+                if m_digits:
+                    months_int = int(m_digits)
+                    if 1 <= months_int <= 240:
+                        cf["endDate"] = _add_months_iso(cf["startDate"], months_int)
+
+            # Kiểm tra logic ngày: endDate không thể nhỏ hơn startDate
+            if cf.get("startDate") and cf.get("endDate") and cf["endDate"] < cf["startDate"]:
+                cf["endDate"] = None
+                conf = min(conf, 0.75)
+
             for nk in ("recurringAmount", "deposit", "totalContractValue"):
-                cf[nk] = _clean_numeric_str(cf.get(nk))
+                cleaned_num = _clean_numeric_str(cf.get(nk))
+                if cleaned_num and not _is_value_grounded_in_text(cleaned_num, text):
+                    logger.warning("Dropped ungrounded contract numeric %s=%s", nk, cleaned_num)
+                    cf[nk] = None
+                    conf = min(conf, 0.80)
+                else:
+                    cf[nk] = cleaned_num
+
+            if cf.get("contractNumber") and not _is_value_grounded_in_text(cf.get("contractNumber"), text):
+                cf["contractNumber"] = None
             metadata = cf
         elif doc_type == "invoice" and validated.invoiceFields is not None:
             inv = validated.invoiceFields.model_dump()
             for dk in ("invoiceDate", "dueDate"):
                 inv[dk] = _clean_date_str(inv.get(dk))
             for nk in ("amount", "vat", "totalAmount"):
-                inv[nk] = _clean_numeric_str(inv.get(nk))
+                cleaned_num = _clean_numeric_str(inv.get(nk))
+                if cleaned_num and not _is_value_grounded_in_text(cleaned_num, text):
+                    inv[nk] = None
+                    conf = min(conf, 0.80)
+                else:
+                    inv[nk] = cleaned_num
+            if inv.get("taxCode") and not _is_value_grounded_in_text(inv.get("taxCode"), text):
+                inv["taxCode"] = None
             metadata = inv
         elif doc_type == "email" and validated.emailFields is not None:
             metadata = validated.emailFields.model_dump()
@@ -203,10 +303,9 @@ Nhiệm vụ:
                 if k and v:
                     metadata[k] = v
 
-        conf = max(0.0, min(1.0, float(validated.confidence or 0.0)))
         return AIExtractResult(
             documentType=doc_type,
             summary=(validated.summary or "").strip(),
             metadata=metadata,
-            confidence=conf,
+            confidence=round(conf, 2),
         )

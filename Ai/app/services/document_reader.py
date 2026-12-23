@@ -187,6 +187,8 @@ class DocumentReader:
         # Diễn giải các hình ảnh nhúng trong file docx (nếu có sơ đồ quy trình)
         try:
             for rel in doc.part.rels.values():
+                if getattr(rel, "is_external", False):
+                    continue
                 if "image" in rel.target_ref:
                     img_part = rel.target_part
                     img_bytes = img_part.blob
@@ -210,29 +212,152 @@ class DocumentReader:
     # EXCEL
     # =========================================================
 
+    @staticmethod
+    def _format_excel_cell(cell) -> str:
+        if cell is None:
+            return ""
+        if hasattr(cell, "strftime"):
+            try:
+                return cell.strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        return str(cell).strip()
+
+    @staticmethod
+    def _build_sheet_summary(sheet_name: str, headers: list[str], data_rows: list[list]) -> list[str]:
+        """Tự động sinh bản tóm tắt thống kê định lượng chuẩn xác cho từng sheet Excel."""
+        from collections import Counter
+
+        lines = [
+            f"=== TỔNG HỢP THỐNG KÊ SHEET: {sheet_name} ===",
+            f"- Tổng số dòng dữ liệu (không tính tiêu đề): {len(data_rows)}",
+        ]
+        if headers:
+            lines.append(f"- Các cột ({len(headers)}): {', '.join(h for h in headers if h)}")
+
+        if not data_rows or not headers:
+            return lines
+
+        num_cols = len(headers)
+        for col_idx in range(num_cols):
+            col_name = headers[col_idx] if col_idx < len(headers) else f"Cột {col_idx + 1}"
+            if not col_name:
+                continue
+            col_lower = col_name.lower()
+
+            raw_vals = [
+                row[col_idx] if col_idx < len(row) else None
+                for row in data_rows
+            ]
+            non_empty = [v for v in raw_vals if v is not None and str(v).strip() != ""]
+            if not non_empty:
+                continue
+
+            # Kiểm tra cột số (loại trừ cột mã / SĐT / STT / năm)
+            is_id_or_phone = any(
+                k in col_lower for k in ("mã ", "id", "stt", "điện thoại", "phone", "sđt", "cccd", "cmnd")
+            )
+            numeric_vals = []
+            if not is_id_or_phone:
+                for v in non_empty:
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        numeric_vals.append(float(v))
+
+            if numeric_vals and len(numeric_vals) >= len(non_empty) * 0.8:
+                total_v = sum(numeric_vals)
+                avg_v = total_v / len(numeric_vals)
+                min_v = min(numeric_vals)
+                max_v = max(numeric_vals)
+                gt_zero = sum(1 for x in numeric_vals if x > 0)
+                fmt = lambda x: f"{int(round(x)):,}" if abs(x - round(x)) < 1e-6 else f"{x:,.2f}"
+                lines.append(
+                    f"- Thống kê [{col_name}]: Tổng={fmt(total_v)} | Trung bình={fmt(avg_v)} | "
+                    f"Min={fmt(min_v)} | Max={fmt(max_v)} | Số dòng > 0: {gt_zero}/{len(data_rows)}"
+                )
+                continue
+
+            # Thống kê phân loại (categorical) hoặc đếm duy nhất (ID)
+            str_vals = [DocumentReader._format_excel_cell(v) for v in non_empty]
+            counts = Counter(str_vals)
+            unique_cnt = len(counts)
+            if is_id_or_phone and any(k in col_lower for k in ("mã ", "id")):
+                lines.append(f"- Số giá trị duy nhất [{col_name}]: {unique_cnt}")
+            elif 1 < unique_cnt <= 20:
+                breakdown = ", ".join(f"{k}: {v}" for k, v in counts.most_common(20))
+                lines.append(f"- Phân bổ [{col_name}] ({unique_cnt} nhóm): {breakdown}")
+
+        return lines
+
     def _read_excel(self, file_path: str) -> str:
-        parts = []
+        sheets_data: list[tuple[str, list[str], list[list]]] = []
         try:
             workbook = load_workbook(filename=file_path, read_only=True, data_only=True)
-            for sheet in workbook.worksheets:
-                parts.append(f"Sheet: {sheet.title}")
-                for row in sheet.iter_rows(values_only=True):
+            try:
+                for sheet in workbook.worksheets:
+                    rows = []
+                    for row in sheet.iter_rows(values_only=True):
+                        if any(c is not None and str(c).strip() != "" for c in row):
+                            rows.append(list(row))
+                    if not rows:
+                        continue
+                    headers = [self._format_excel_cell(c) for c in rows[0]]
+                    data_rows = rows[1:]
+                    sheets_data.append((sheet.title, headers, data_rows))
+            finally:
+                workbook.close()
+        except Exception:
+            workbook = open_workbook(file_path)
+            for sheet in workbook.sheets():
+                rows = []
+                for row_idx in range(sheet.nrows):
+                    row_values = sheet.row_values(row_idx)
+                    if any(c is not None and str(c).strip() != "" for c in row_values):
+                        rows.append(list(row_values))
+                if not rows:
+                    continue
+                headers = [self._format_excel_cell(c) for c in rows[0]]
+                data_rows = rows[1:]
+                sheets_data.append((sheet.name, headers, data_rows))
+
+        parts: list[str] = []
+        if sheets_data:
+            parts.append(
+                f"=== TỔNG QUAN TỆP EXCEL ({len(sheets_data)} sheet: "
+                f"{', '.join(name for name, _, _ in sheets_data)}) ==="
+            )
+            for sheet_name, headers, data_rows in sheets_data:
+                parts.extend(self._build_sheet_summary(sheet_name, headers, data_rows))
+            parts.append("=== CHI TIẾT DỮ LIỆU TỪNG SHEET ===")
+
+        max_detail_rows_per_sheet = 180
+        for sheet_name, headers, data_rows in sheets_data:
+            parts.append(f"Sheet: {sheet_name} (Tổng {len(data_rows)} dòng dữ liệu)")
+            header_line = " | ".join(h for h in headers if h)
+            if header_line:
+                parts.append(header_line)
+
+            if len(data_rows) > max_detail_rows_per_sheet:
+                head_count = 140
+                tail_count = 40
+                sample_rows = data_rows[:head_count] + data_rows[-tail_count:]
+                for idx_r, row in enumerate(sample_rows):
+                    if idx_r == head_count:
+                        parts.append(
+                            f"... [Đã rút gọn {len(data_rows) - max_detail_rows_per_sheet} dòng ở giữa; "
+                            f"toàn bộ {len(data_rows)} dòng của sheet '{sheet_name}' đã được thống kê chính xác ở phần Tổng hợp phía trên] ..."
+                        )
                     row_text = " | ".join(
-                        str(cell).strip()
+                        self._format_excel_cell(cell)
                         for cell in row
                         if cell is not None and str(cell).strip()
                     )
                     if row_text:
                         parts.append(row_text)
-        except Exception:
-            workbook = open_workbook(file_path)
-            for sheet in workbook.sheets():
-                parts.append(f"Sheet: {sheet.name}")
-                for row_idx in range(sheet.nrows):
-                    row_values = sheet.row_values(row_idx)
+            else:
+                for row in data_rows:
                     row_text = " | ".join(
-                        str(cell).strip()
-                        for cell in row_values
+                        self._format_excel_cell(cell)
+                        for cell in row
                         if cell is not None and str(cell).strip()
                     )
                     if row_text:

@@ -1214,7 +1214,7 @@ export default function TrashPage() {
                 <div
                     role="dialog"
                     aria-modal="true"
-                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4 animate-in fade-in duration-150"
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 animate-in fade-in duration-150"
                 >
                     <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] p-6 max-w-[400px] w-full shadow-[0_8px_30px_rgba(0,0,0,0.18)] animate-in zoom-in-95 duration-150 text-[#1F1F1F] dark:text-[#E3E3E3]">
                         <h3 className="text-[20px] font-normal leading-snug text-[#1F1F1F] dark:text-[#E3E3E3]">
@@ -1252,7 +1252,7 @@ export default function TrashPage() {
             )}
 
             {showEmptyTrashModal && (
-                <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1px] p-4 animate-in fade-in duration-150">
+                <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 animate-in fade-in duration-150">
                     <div className="bg-white dark:bg-[#1E1F20] rounded-[24px] p-6 max-w-[400px] w-full shadow-[0_8px_30px_rgba(0,0,0,0.18)] animate-in zoom-in-95 duration-150 text-[#1F1F1F] dark:text-[#E3E3E3]">
                         <h3 className="text-[20px] font-normal leading-snug text-[#1F1F1F] dark:text-[#E3E3E3]">
                             Dọn sạch thùng rác?
@@ -1424,67 +1424,15 @@ export default function TrashPage() {
         );
     }
 
-    // Render 3-dots Context Menu (Exact Google Drive Trash screenshot)
+    // Render 3-dots Context Menu (Google Drive Trash style)
     function renderActionMenu(item: TrashItemDto) {
         return (
             <div
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => e.stopPropagation()}
-                className="trash-action-menu absolute right-0 top-10 w-56 bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-700/80 py-1.5 z-50 animate-in fade-in zoom-in-95 text-left select-none"
+                className="trash-action-menu absolute right-0 top-10 w-56 bg-white dark:bg-[#282A2C] rounded-xl shadow-[0_2px_6px_2px_rgba(60,64,67,0.15)] border border-[#E0E2E0] dark:border-neutral-700 py-1.5 z-50 animate-in fade-in zoom-in-95 text-left select-none"
             >
-                {/* 1. Mở bằng */}
-                <div className="relative group/submenu">
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setActiveMenuId(null);
-                            setDetailFileId(item.id);
-                            setDetailActiveTab('details');
-                            setIsDetailDrawerOpen(true);
-                        }}
-                        className="w-full text-left px-4 py-2 text-[13px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center justify-between transition cursor-pointer"
-                    >
-                        <div className="flex items-center gap-3">
-                            <svg className="w-4 h-4 text-[#444746] dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
-                            </svg>
-                            <span>Mở bằng</span>
-                        </div>
-                        <ChevronRight className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
-                    </button>
-
-                    {/* Submenu for Mở bằng */}
-                    <div className="hidden group-hover/submenu:block absolute right-full top-0 mr-1 w-44 bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-gray-100 dark:border-slate-700/80 py-1.5 z-50">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setActiveMenuId(null);
-                                setDetailFileId(item.id);
-                                setDetailActiveTab('details');
-                                setIsDetailDrawerOpen(true);
-                            }}
-                            className="w-full text-left px-3.5 py-1.5 text-[12px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center gap-2.5 transition cursor-pointer"
-                        >
-                            <Eye className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
-                            <span>Xem trước</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setActiveMenuId(null);
-                                handleDownloadTrashItem(item);
-                            }}
-                            className="w-full text-left px-3.5 py-1.5 text-[12px] text-[#1F1F1F] dark:text-slate-200 hover:bg-[#E9EEF6] dark:hover:bg-slate-700/70 flex items-center gap-2.5 transition cursor-pointer"
-                        >
-                            <Download className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
-                            <span>Tải xuống</span>
-                        </button>
-                    </div>
-                </div>
-
-                <div className="border-t border-gray-100 dark:border-slate-700/80 my-1" />
-
-                {/* 2. Thông tin về tệp */}
+                {/* 1. Thông tin về tệp */}
                 <div className="relative group/subinfo">
                     <button
                         type="button"

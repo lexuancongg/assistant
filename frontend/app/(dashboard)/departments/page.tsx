@@ -49,7 +49,8 @@ export default function DepartmentsPage() {
         try {
             const raw = localStorage.getItem('user') || sessionStorage.getItem('user');
             const parsed = raw ? JSON.parse(raw) : null;
-            if (!parsed || parsed.role !== 'ADMIN') {
+            const normalizedRole = String(parsed?.role || '').replace(/^ROLE_/i, '').toUpperCase();
+            if (!parsed || normalizedRole !== 'ADMIN') {
                 setAuthorized(false);
                 toast.error('Bạn không có quyền truy cập trang Quản lý phòng ban', { id: 'dept-forbidden' });
                 router.replace('/home');

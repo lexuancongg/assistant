@@ -11,6 +11,7 @@ from app.routers.chat import router as chat_router
 from app.routers.forecast import router as forecast_router
 from app.routers.presentation import router as presentation_router
 from app.routers.exploitation import router as exploitation_router
+from app.routers.evidence import router as evidence_router
 
 app = FastAPI(
     title="Enterprise AI Service",
@@ -70,3 +71,4 @@ app.include_router(chat_router)
 app.include_router(forecast_router)
 app.include_router(presentation_router)
 app.include_router(exploitation_router)
+app.include_router(evidence_router)

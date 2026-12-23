@@ -568,10 +568,10 @@ export default function HomePage() {
         e.dataTransfer.setData('text/plain', file.id.toString());
         e.dataTransfer.effectAllowed = 'move';
 
-        // Google Drive style floating drag badge
+        // Google Drive style floating drag badge (XSS-safe textContent)
         const dragBadge = document.createElement('div');
-        dragBadge.className = 'fixed -top-96 left-0 bg-[#0b57d0] text-white px-3.5 py-1.5 rounded-full shadow-2xl text-[12px] font-medium flex items-center gap-2 pointer-events-none z-[99999]';
-        dragBadge.innerHTML = `<span>📁</span> <span>Di chuyển ${idsToMove.length > 1 ? idsToMove.length + ' tệp' : file.name}</span>`;
+        dragBadge.className = 'fixed -top-96 left-0 bg-[#0b57d0] text-white px-3.5 py-1.5 rounded-full shadow-lg text-[12px] font-normal flex items-center gap-2 pointer-events-none z-[99999]';
+        dragBadge.textContent = `Di chuyển ${idsToMove.length > 1 ? idsToMove.length + ' tệp' : file.name}`;
         document.body.appendChild(dragBadge);
         e.dataTransfer.setDragImage(dragBadge, 15, 15);
         setTimeout(() => {
@@ -692,8 +692,9 @@ export default function HomePage() {
                     map.set(item.id, item.name);
                     map.set(String(item.id), item.name);
                 }
-                if (item.subForders && item.subForders.length > 0) {
-                    traverse(item.subForders);
+                const subItems = item.children || item.subForders;
+                if (subItems && subItems.length > 0) {
+                    traverse(subItems);
                 }
             }
         };
@@ -1465,43 +1466,48 @@ export default function HomePage() {
         setContextMenu(null);
     };
 
-    // Mở file trực tiếp (Google Docs Viewer cho Office/PDF hoặc tab mới cho Markdown/Text/Ảnh)
+    // Mở file trực tiếp trong Kho dữ liệu (hỗ trợ xem trước / OnlyOffice có xác thực đầy đủ)
     const handleOpenInGoogleDocs = async (file: UnifiedSuggestedFile) => {
         recordFileOpened(file.id);
         fileManagementService.markFileOpened(file.id).catch(() => {});
         try {
             const previewData = await fileManagementService.getPreviewUrl(file.id);
             const targetUrl = previewData?.url;
-
             if (!targetUrl) {
                 toast.error('Không tìm thấy đường dẫn tệp để mở!');
                 return;
             }
+            const ext = (previewData?.fileType || file.fileType || file.name.split('.').pop() || '').toLowerCase();
+            const isLocal = targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1') || targetUrl.startsWith('/');
+            const isImage = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
 
-            const ext = (previewData?.fileType || file.fileType || '').toLowerCase();
-            const isDirectBrowserView = ['md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
-
-            if (isDirectBrowserView) {
-                window.open(targetUrl, '_blank', 'noopener,noreferrer');
-                toast.success('Đã mở tệp ' + file.name);
+            if (!isLocal) {
+                if (isImage) {
+                    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                    toast.success('Đã mở hình ảnh ' + file.name);
+                } else {
+                    const gDocsUrl = `https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`;
+                    window.open(gDocsUrl, '_blank', 'noopener,noreferrer');
+                    toast.success('Đã mở tài liệu trên Google Docs!');
+                }
                 return;
             }
 
-            // Nếu là URL localhost: Google Docs không thể truy cập từ internet
-            if (targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1')) {
-                toast.error('Tệp đang lưu trên Localhost máy cá nhân (Google Docs cần link S3/Internet để nạp). Đang mở danh sách tệp...', { duration: 4000 });
-                router.push('/files');
+            // Fallback khi tệp lưu cục bộ (Google Docs ngoài Internet không thể truy cập localhost)
+            const isOnlyOfficeSupported = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'pdf', 'csv', 'odt', 'ods', 'odp'].includes(ext);
+            if (isOnlyOfficeSupported) {
+                toast('Tệp lưu cục bộ — đang mở bằng ONLYOFFICE Editor.', { id: `home-local-${file.id}` });
+                setOnlyOfficeModalFile(file);
                 return;
             }
-
-            // Mở thẳng qua Google Docs Viewer
-            const gDocsUrl = `https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`;
-            window.open(gDocsUrl, '_blank', 'noopener,noreferrer');
-            toast.success('Đã mở tài liệu trên Google Docs!');
-        } catch (err) {
-            console.error('Lỗi khi mở tài liệu:', err);
-            router.push('/files');
-            toast.error('Chưa thể mở tệp, đã chuyển sang danh sách tệp.');
+            const params = new URLSearchParams();
+            params.set('fileId', String(file.id));
+            params.set('fileName', file.name);
+            if (file.folderId) params.set('folderId', String(file.folderId));
+            router.push(`/files?${params.toString()}`);
+        } catch (err: any) {
+            console.error('Lỗi khi mở bằng Google Docs:', err);
+            toast.error('Không thể mở tài liệu trên Google Docs.');
         }
     };
 
@@ -1523,28 +1529,27 @@ export default function HomePage() {
             {/* Main Body: Left Content Area + Right Details Drawer */}
             <div className="flex-1 flex min-w-0 min-h-0 h-full overflow-hidden">
                 <div className="flex-1 min-w-0 h-full overflow-y-auto px-6 pt-3 pb-16 scrollbar-thin">
-                    {/* 1. Header: Title and Info Button */}
-                    <div className="flex items-center justify-between pb-3 shrink-0">
-                        <h1 className="text-[20px] font-normal text-[#1f1f1f] dark:text-slate-100 tracking-normal select-none">
-                            Chào mừng bạn đến với kho lưu trữ Rikai
-                        </h1>
-                        <button
-                            type="button"
-                            onClick={() => setShowInfoPanel(!showInfoPanel)}
-                            className={`p-1.5 rounded-full transition cursor-pointer ${
-                                showInfoPanel
-                                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600'
-                                    : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800'
-                            }`}
-                            title="Chi tiết Drive & Bộ nhớ"
-                        >
-                            <Info className="w-4 h-4" />
-                        </button>
-                    </div>
-
-                    {/* SELECTION BAR (When rows are selected) */}
-                    {selectedFileIds.length > 0 && (
-                        <div className="mb-3 flex items-center justify-between bg-[#edf2fa] dark:bg-slate-800/95 border border-blue-200/80 dark:border-blue-900/60 rounded-xl px-4 py-1.5 shadow-xs animate-in fade-in slide-in-from-top-1 duration-150">
+                    {/* 1. Header / In-place Selection Bar (fixed height to prevent layout shift on double-click) */}
+                    {selectedFileIds.length === 0 ? (
+                        <div className="h-[40px] mb-3 flex items-center justify-between shrink-0">
+                            <h1 className="text-[20px] font-normal text-[#1f1f1f] dark:text-slate-100 tracking-normal select-none">
+                                Chào mừng bạn đến với kho lưu trữ Rikai
+                            </h1>
+                            <button
+                                type="button"
+                                onClick={() => setShowInfoPanel(!showInfoPanel)}
+                                className={`p-1.5 rounded-full transition cursor-pointer ${
+                                    showInfoPanel
+                                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600'
+                                        : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                }`}
+                                title="Chi tiết Drive & Bộ nhớ"
+                            >
+                                <Info className="w-4 h-4" />
+                            </button>
+                        </div>
+                    ) : (
+                        <div className="h-[40px] mb-3 flex items-center justify-between bg-[#edf2fa] dark:bg-slate-800/95 rounded-full px-4 shrink-0">
                             <div className="flex items-center gap-3">
                                 <button
                                     type="button"
@@ -2544,9 +2549,9 @@ export default function HomePage() {
                                                         </p>
                                                     </div>
 
-                                                    {/* Người tạo */}
+                                                    {/* Ngày tạo */}
                                                     <div>
-                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Người tạo</p>
+                                                        <p className="text-[11px] text-[#444746] dark:text-slate-400 font-normal">Ngày tạo</p>
                                                         <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5">
                                                             {formatGoogleDriveDetailDate(effectiveDetailFile?.createdAt || effectiveDetailFile?.updatedAt)}
                                                         </p>
@@ -2606,10 +2611,10 @@ export default function HomePage() {
                         {/* Submenu for Mở bằng */}
                         {showOpenWithSubmenu && (
                             <div
-                                className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 ${
+                                className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 before:content-[''] before:absolute before:top-0 before:bottom-0 before:w-4 ${
                                     contextMenu.x + 288 + 250 > (typeof window !== 'undefined' ? window.innerWidth : 1200)
-                                        ? 'right-full mr-1.5'
-                                        : 'left-full ml-1.5'
+                                        ? 'right-full mr-1.5 before:-right-4'
+                                        : 'left-full ml-1.5 before:-left-4'
                                 }`}
                             >
                                 {/* 1. Google Tài liệu */}
@@ -2719,27 +2724,21 @@ export default function HomePage() {
                             <Sparkles className="w-4 h-4 text-[#1a73e8] dark:text-blue-400 fill-[#1a73e8]/20" />
                             <span>Hỏi Gemini</span>
                         </div>
-                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#c2e7ff] text-[#001d35] dark:bg-blue-900/60 dark:text-blue-200">
-                            Mới
-                        </span>
                     </button>
 
-                    {/* 5.1 Khai thác dữ liệu AI */}
+                    {/* 5.1 Bóc tách dữ liệu AI */}
                     <button
                         type="button"
                         onClick={() => {
                             setExtractModalFile(contextMenu.file);
                             setContextMenu(null);
                         }}
-                        className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition cursor-pointer"
+                        className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                     >
                         <div className="flex items-center gap-2.5">
-                            <BrainCircuit className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                            <span>Khai thác dữ liệu AI</span>
+                            <FileSpreadsheet className="w-4 h-4 text-gray-500 dark:text-slate-400" />
+                            <span>Bóc tách dữ liệu AI</span>
                         </div>
-                        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900/60 dark:text-purple-200">
-                            Bóc tách
-                        </span>
                     </button>
 
                     <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
@@ -2801,10 +2800,10 @@ export default function HomePage() {
                         {/* Submenu for Thông tin về tệp (Exact match to Google Drive) */}
                         {showFileInfoSubmenu && (
                             <div
-                                className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 ${
+                                className={`absolute top-0 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 w-64 z-50 text-[12.5px] animate-in fade-in zoom-in-95 duration-75 text-gray-800 dark:text-slate-200 before:content-[''] before:absolute before:top-0 before:bottom-0 before:w-4 ${
                                     contextMenu.x + 288 + 250 > (typeof window !== 'undefined' ? window.innerWidth : 1200)
-                                        ? 'right-full mr-1.5'
-                                        : 'left-full ml-1.5'
+                                        ? 'right-full mr-1.5 before:-right-4'
+                                        : 'left-full ml-1.5 before:-left-4'
                                 }`}
                             >
                                 {/* Thông tin chi tiết */}

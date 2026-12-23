@@ -391,20 +391,15 @@ export default function ActivityPage() {
 
         // 3. Activity Logs from backend (ưu tiên createdAtIso để parse & sort chính xác)
         logs.forEach((log) => {
-            let actionLabel = 'đã thao tác';
-            const logType = (log.type || '').toLowerCase();
-            if (logType === 'upload') {
-                actionLabel = 'đã tải lên';
-            } else if (logType === 'share') {
-                actionLabel = 'đã chia sẻ';
-            } else if (logType === 'delete') {
-                actionLabel = 'đã xóa tệp';
-            } else if (logType === 'download') {
-                actionLabel = 'đã tải xuống';
-            } else if (logType === 'update') {
-                actionLabel = 'đã sửa đổi';
-            } else if (log.action) {
-                actionLabel = log.action;
+            let actionLabel = (log.action || '').trim();
+            if (!actionLabel) {
+                const logType = (log.type || '').toLowerCase();
+                if (logType === 'upload') actionLabel = 'đã tải lên';
+                else if (logType === 'share') actionLabel = 'đã chia sẻ';
+                else if (logType === 'delete') actionLabel = 'đã xóa tệp';
+                else if (logType === 'download') actionLabel = 'đã tải xuống';
+                else if (logType === 'update') actionLabel = 'đã sửa đổi';
+                else actionLabel = 'đã thao tác';
             }
 
             const dateSource = log.createdAtIso || log.timestamp;
@@ -436,7 +431,67 @@ export default function ActivityPage() {
         return result.sort((a, b) => b.rawTime - a.rawTime);
     }, [requests, liveNotifs, logs, currentUser, authUsername]);
 
-    const filteredItems = unifiedItems;
+    const [auditActorFilter, setAuditActorFilter] = useState<string>('ALL');
+    const [auditActionFilter, setAuditActionFilter] = useState<string>('ALL');
+    const [auditDateFilter, setAuditDateFilter] = useState<string>('ALL');
+
+    const actorOptions = useMemo(() => {
+        const set = new Set<string>();
+        unifiedItems.forEach((it) => {
+            if (it.actorName) set.add(it.actorName);
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b));
+    }, [unifiedItems]);
+
+    const filteredItems = useMemo(() => {
+        const now = Date.now();
+        const startToday = new Date();
+        startToday.setHours(0, 0, 0, 0);
+        const todayMs = startToday.getTime();
+
+        return unifiedItems.filter((item) => {
+            if (auditActorFilter !== 'ALL' && item.actorName !== auditActorFilter) {
+                return false;
+            }
+            if (auditActionFilter !== 'ALL') {
+                const txt = (item.actionText || '').toLowerCase();
+                if (auditActionFilter === 'UPLOAD' && !txt.includes('tải lên')) return false;
+                if (auditActionFilter === 'DOWNLOAD' && !txt.includes('tải xuống')) return false;
+                if (auditActionFilter === 'VIEW' && !(txt.includes('đã xem') || txt.includes('đã mở'))) return false;
+                if (auditActionFilter === 'SHARE' && !(txt.includes('chia sẻ') || txt.includes('quyền'))) return false;
+                if (auditActionFilter === 'DELETE' && !txt.includes('xóa')) return false;
+                if (auditActionFilter === 'AI' && !(txt.includes('ai') || txt.includes('gemini') || txt.includes('hỏi') || txt.includes('bóc tách'))) return false;
+            }
+            if (auditDateFilter !== 'ALL') {
+                if (auditDateFilter === 'TODAY' && item.rawTime < todayMs) return false;
+                if (auditDateFilter === '7D' && now - item.rawTime > 7 * 86400 * 1000) return false;
+                if (auditDateFilter === '30D' && now - item.rawTime > 30 * 86400 * 1000) return false;
+            }
+            return true;
+        });
+    }, [unifiedItems, auditActorFilter, auditActionFilter, auditDateFilter]);
+
+    const handleExportAuditCsv = () => {
+        if (filteredItems.length === 0) {
+            toast.error('Không có dữ liệu hoạt động để xuất');
+            return;
+        }
+        const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+        const rows = [
+            ['Thời gian', 'Người thực hiện', 'Hành động', 'Tài liệu / Đối tượng', 'Chủ sở hữu', 'Vị trí', 'Loại nguồn'].map(esc).join(','),
+            ...filteredItems.map((it) =>
+                [it.timestamp, it.actorName, it.actionText, it.name, it.ownerName, it.location, it.kind].map(esc).join(',')
+            ),
+        ];
+        const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `nhat-ky-kiem-toan-${new Date().toISOString().slice(0, 10)}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast.success(`Đã xuất ${filteredItems.length} dòng nhật ký kiểm toán (.csv)`);
+    };
 
     const handleOpenFile = (item: UnifiedActivityItem) => {
         if (item.kind === 'REQUEST') {
@@ -478,6 +533,16 @@ export default function ActivityPage() {
                     <div className="flex items-center gap-2">
                         <button
                             type="button"
+                            onClick={handleExportAuditCsv}
+                            disabled={filteredItems.length === 0}
+                            className="h-8 px-3.5 rounded-full border border-[#DADCE0] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 text-[#1F1F1F] dark:text-slate-200 text-[12px] font-normal inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                            title="Xuất nhật ký kiểm toán CSV"
+                        >
+                            <Download className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                            <span>Xuất kiểm toán</span>
+                        </button>
+                        <button
+                            type="button"
                             onClick={fetchData}
                             disabled={loading}
                             className="p-1.5 rounded-full text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
@@ -497,6 +562,59 @@ export default function ActivityPage() {
                         >
                             <Info className="w-4 h-4" />
                         </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 mt-2.5 pb-1">
+                        <select
+                            value={auditActorFilter}
+                            onChange={(e) => setAuditActorFilter(e.target.value)}
+                            className="h-8 px-3 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-normal text-[#444746] dark:text-slate-200 focus:outline-none focus:border-[#0B57D0] cursor-pointer"
+                            aria-label="Lọc theo người thực hiện"
+                        >
+                            <option value="ALL">Người thực hiện: Tất cả</option>
+                            {actorOptions.map((a) => (
+                                <option key={a} value={a}>
+                                    {a}
+                                </option>
+                            ))}
+                        </select>
+                        <select
+                            value={auditActionFilter}
+                            onChange={(e) => setAuditActionFilter(e.target.value)}
+                            className="h-8 px-3 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-normal text-[#444746] dark:text-slate-200 focus:outline-none focus:border-[#0B57D0] cursor-pointer"
+                            aria-label="Lọc theo loại hành động"
+                        >
+                            <option value="ALL">Hành động: Tất cả</option>
+                            <option value="UPLOAD">Tải lên</option>
+                            <option value="VIEW">Xem / Mở</option>
+                            <option value="DOWNLOAD">Tải xuống</option>
+                            <option value="SHARE">Chia sẻ / Quyền</option>
+                            <option value="DELETE">Xóa</option>
+                            <option value="AI">Hỏi AI / Khai thác</option>
+                        </select>
+                        <select
+                            value={auditDateFilter}
+                            onChange={(e) => setAuditDateFilter(e.target.value)}
+                            className="h-8 px-3 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-normal text-[#444746] dark:text-slate-200 focus:outline-none focus:border-[#0B57D0] cursor-pointer"
+                            aria-label="Lọc theo thời gian"
+                        >
+                            <option value="ALL">Thời gian: Tất cả</option>
+                            <option value="TODAY">Hôm nay</option>
+                            <option value="7D">7 ngày qua</option>
+                            <option value="30D">30 ngày qua</option>
+                        </select>
+                        {(auditActorFilter !== 'ALL' || auditActionFilter !== 'ALL' || auditDateFilter !== 'ALL') && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setAuditActorFilter('ALL');
+                                    setAuditActionFilter('ALL');
+                                    setAuditDateFilter('ALL');
+                                }}
+                                className="h-8 px-3 rounded-lg text-[12px] text-[#0B57D0] hover:bg-[#E8F0FE] dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                                Xóa bộ lọc
+                            </button>
+                        )}
                     </div>
                 </div>
             </div>

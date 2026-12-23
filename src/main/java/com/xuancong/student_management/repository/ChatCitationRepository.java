@@ -15,4 +15,7 @@ public interface ChatCitationRepository extends JpaRepository<ChatMessageCitatio
 
     @Query("SELECT c.file.name FROM ChatMessageCitation c WHERE c.message.session.id = :sessionId ORDER BY c.id ASC")
     List<String> findCitationFileNamesBySessionId(@Param("sessionId") Long sessionId);
+
+    @Query("SELECT c FROM ChatMessageCitation c JOIN FETCH c.file WHERE c.message.id IN :messageIds ORDER BY c.id ASC")
+    List<ChatMessageCitation> findByMessageIdInWithFile(@Param("messageIds") java.util.Collection<Long> messageIds);
 }

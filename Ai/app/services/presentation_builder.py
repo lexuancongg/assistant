@@ -123,10 +123,49 @@ def _merge_style_theme(base_theme: Dict[str, RGBColor], style: Any) -> Dict[str,
     pr = hex_to_rgb(style.get("primaryHex"))
     if pr:
         merged["primary"] = RGBColor(pr[0], pr[1], pr[2])
+        merged["primary_soft"] = RGBColor(
+            min(255, int(pr[0] * 0.12 + 255 * 0.88)),
+            min(255, int(pr[1] * 0.12 + 255 * 0.88)),
+            min(255, int(pr[2] * 0.12 + 255 * 0.88)),
+        )
     ac = hex_to_rgb(style.get("accentHex"))
     if ac:
         merged["accent"] = RGBColor(ac[0], ac[1], ac[2])
     return merged
+
+
+def _add_rich_paragraph(
+    p,
+    text: str,
+    font_size: float,
+    dark_color: RGBColor,
+    lead_color: RGBColor,
+    bullet_prefix: str = "",
+) -> None:
+    cleaned = _clean_text(text)
+    if bullet_prefix:
+        r0 = p.add_run()
+        r0.text = bullet_prefix
+        r0.font.size = Pt(font_size)
+        r0.font.bold = True
+        r0.font.color.rgb = lead_color
+    colon_idx = cleaned.find(":")
+    if 1 < colon_idx <= 42:
+        r_lead = p.add_run()
+        r_lead.text = cleaned[: colon_idx + 1] + " "
+        r_lead.font.size = Pt(font_size)
+        r_lead.font.bold = True
+        r_lead.font.color.rgb = dark_color
+
+        r_body = p.add_run()
+        r_body.text = cleaned[colon_idx + 1 :].strip()
+        r_body.font.size = Pt(font_size)
+        r_body.font.color.rgb = dark_color
+    else:
+        r_all = p.add_run()
+        r_all.text = cleaned
+        r_all.font.size = Pt(font_size)
+        r_all.font.color.rgb = dark_color
 
 
 def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> bytes:
@@ -312,14 +351,21 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
         strip.line.fill.background()
 
         slide_title = _clean_text(item.get("title"), "Nội dung chi tiết")
-        hdr = sl.shapes.add_textbox(Inches(0.6), Inches(0.42), Inches(12.1), Inches(0.65))
+        kicker = sl.shapes.add_textbox(Inches(0.6), Inches(0.24), Inches(6.0), Inches(0.28))
+        kp = kicker.text_frame.paragraphs[0]
+        kp.text = f"SLIDE {page_idx:02d}  •  PHÂN TÍCH CHI TIẾT"
+        kp.font.size = Pt(9.5)
+        kp.font.bold = True
+        kp.font.color.rgb = st["primary"]
+
+        hdr = sl.shapes.add_textbox(Inches(0.6), Inches(0.48), Inches(12.1), Inches(0.65))
         htf = hdr.text_frame
         htf.word_wrap = True
         hp = htf.paragraphs[0]
         hp.text = slide_title
         hp.font.size = Pt(23)
         hp.font.bold = True
-        hp.font.color.rgb = t["dark"]
+        hp.font.color.rgb = st["dark"]
 
         layout_type = _clean_text(item.get("layout"), "bullets").lower()
         chart_data_raw = item.get("chartData")
@@ -347,14 +393,14 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
             and len(table_data_raw["rows"]) > 0
         )
 
-        body_max_h = Inches(4.15) if highlight else Inches(5.3)
+        body_max_h = Inches(4.55) if highlight else Inches(5.3)
 
         if has_chart:
             if bullets:
                 card = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.6), Inches(1.25), Inches(5.4), body_max_h)
                 card.fill.solid()
                 card.fill.fore_color.rgb = RGBColor(255, 255, 255)
-                card.line.color.rgb = t["border"]
+                card.line.color.rgb = st["border"]
                 card.line.width = Pt(1)
 
                 btb = sl.shapes.add_textbox(Inches(0.85), Inches(1.45), Inches(4.9), body_max_h - Inches(0.35))
@@ -363,9 +409,7 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                 for i, b in enumerate(bullets[:6]):
                     p = btf.paragraphs[0] if i == 0 else btf.add_paragraph()
                     p.space_after = Pt(10)
-                    p.text = f"•  {b}"
-                    p.font.size = Pt(13)
-                    p.font.color.rgb = t["dark"]
+                    _add_rich_paragraph(p, b, 13, st["dark"], st["primary"], bullet_prefix="▪  ")
 
             pair_len = min(len(chart_data_raw["labels"]), len(chart_data_raw["values"]), 8)
             cdata = CategoryChartData()
@@ -381,13 +425,13 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
             chart.has_legend = False
             if chart.plots and chart.plots[0].series:
                 chart.plots[0].series[0].format.fill.solid()
-                chart.plots[0].series[0].format.fill.fore_color.rgb = t["primary"]
+                chart.plots[0].series[0].format.fill.fore_color.rgb = st["primary"]
 
         elif has_table:
             headers = [_clean_text(h) for h in table_data_raw["headers"][:6]]
             rows = [r for r in table_data_raw["rows"][:6] if isinstance(r, (list, tuple))]
             if rows:
-                row_h = min(0.55, (4.1 if highlight else 5.2) / (len(rows) + 1))
+                row_h = min(0.6, (4.4 if highlight else 5.2) / (len(rows) + 1))
                 tbl_shape = sl.shapes.add_table(
                     len(rows) + 1, len(headers), Inches(0.6), Inches(1.25), Inches(12.1), Inches(row_h * (len(rows) + 1))
                 )
@@ -395,7 +439,7 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                 for c_idx, h_text in enumerate(headers):
                     cell = tbl.cell(0, c_idx)
                     cell.fill.solid()
-                    cell.fill.fore_color.rgb = t["primary"]
+                    cell.fill.fore_color.rgb = st["primary"]
                     cell.text_frame.word_wrap = True
                     p = cell.text_frame.paragraphs[0]
                     p.text = h_text
@@ -407,12 +451,12 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                         val = _clean_text(row[c_idx]) if c_idx < len(row) else ""
                         cell = tbl.cell(r_idx + 1, c_idx)
                         cell.fill.solid()
-                        cell.fill.fore_color.rgb = t["card_bg"] if r_idx % 2 == 0 else t["bg"]
+                        cell.fill.fore_color.rgb = st["primary_soft"] if r_idx % 2 == 0 else st["bg"]
                         cell.text_frame.word_wrap = True
                         p = cell.text_frame.paragraphs[0]
                         p.text = val
                         p.font.size = Pt(11)
-                        p.font.color.rgb = t["dark"]
+                        p.font.color.rgb = st["dark"]
 
         elif layout_type == "timeline" and len(bullets) >= 2:
             steps = bullets[:4]
@@ -427,14 +471,14 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                 Inches(0.04),
             )
             conn.fill.solid()
-            conn.fill.fore_color.rgb = t["accent"]
+            conn.fill.fore_color.rgb = st["accent"]
             conn.line.fill.background()
 
             for i, step_text in enumerate(steps):
                 sx = Inches(0.6 + i * (step_w + gap))
                 badge_c = sl.shapes.add_shape(MSO_SHAPE.OVAL, sx + Inches(step_w / 2 - 0.3), Inches(1.45), Inches(0.6), Inches(0.6))
                 badge_c.fill.solid()
-                badge_c.fill.fore_color.rgb = t["primary"]
+                badge_c.fill.fore_color.rgb = st["primary"]
                 badge_c.line.fill.background()
                 bt = badge_c.text_frame
                 bt.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -450,16 +494,13 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                 )
                 scard.fill.solid()
                 scard.fill.fore_color.rgb = RGBColor(255, 255, 255)
-                scard.line.color.rgb = t["border"]
+                scard.line.color.rgb = st["border"]
                 scard.line.width = Pt(1)
 
                 stb = sl.shapes.add_textbox(sx + Inches(0.18), Inches(2.4), Inches(step_w - 0.36), body_max_h - Inches(1.3))
                 stf = stb.text_frame
                 stf.word_wrap = True
-                sp = stf.paragraphs[0]
-                sp.text = step_text
-                sp.font.size = Pt(12.5)
-                sp.font.color.rgb = t["dark"]
+                _add_rich_paragraph(stf.paragraphs[0], step_text, 12.5, st["dark"], st["primary"])
 
         elif layout_type == "two_column" and len(bullets) >= 2:
             mid = (len(bullets) + 1) // 2
@@ -469,12 +510,12 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                 ccard = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, cx, Inches(1.25), Inches(5.9), body_max_h)
                 ccard.fill.solid()
                 ccard.fill.fore_color.rgb = RGBColor(255, 255, 255)
-                ccard.line.color.rgb = t["border"]
+                ccard.line.color.rgb = st["border"]
                 ccard.line.width = Pt(1)
 
                 top_b = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, cx, Inches(1.25), Inches(5.9), Inches(0.08))
                 top_b.fill.solid()
-                top_b.fill.fore_color.rgb = t["primary"]
+                top_b.fill.fore_color.rgb = st["primary"]
                 top_b.line.fill.background()
 
                 ctb = sl.shapes.add_textbox(cx + Inches(0.28), Inches(1.5), Inches(5.35), body_max_h - Inches(0.4))
@@ -483,36 +524,52 @@ def build_pptx_bytes(deck: Dict[str, Any], theme_key: str = "google_blue") -> by
                 for i, b in enumerate(col_bullets[:5]):
                     p = ctf.paragraphs[0] if i == 0 else ctf.add_paragraph()
                     p.space_after = Pt(11)
-                    p.text = f"•  {b}"
-                    p.font.size = Pt(13.5)
-                    p.font.color.rgb = t["dark"]
+                    _add_rich_paragraph(p, b, 13.5, st["dark"], st["primary"], bullet_prefix="▪  ")
 
         else:
-            # Magazine 2-column layout: structured bullet card on left + Pillow visual illustration on right
-            card = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.6), Inches(1.25), Inches(7.75), body_max_h)
-            card.fill.solid()
-            card.fill.fore_color.rgb = RGBColor(255, 255, 255)
-            card.line.color.rgb = t["border"]
-            card.line.width = Pt(1)
+            # Modern 2x2 Bento Insight Grid (clean executive cards matching web preview)
+            cards_data = bullets[:4] if bullets else ["Nội dung đang được tổng hợp."]
+            n_cards = len(cards_data)
+            cols_n = 2 if n_cards >= 2 else 1
+            rows_n = math.ceil(n_cards / cols_n)
+            gap_x, gap_y = 0.3, 0.28
+            cw = (12.1 - gap_x * (cols_n - 1)) / cols_n
+            ch = (float(body_max_h.inches) - gap_y * (rows_n - 1)) / rows_n
 
-            btb = sl.shapes.add_textbox(Inches(0.9), Inches(1.48), Inches(7.15), body_max_h - Inches(0.4))
-            btf = btb.text_frame
-            btf.word_wrap = True
-            for i, b in enumerate(bullets[:7]):
-                p = btf.paragraphs[0] if i == 0 else btf.add_paragraph()
-                p.space_after = Pt(11)
-                p.text = f"•  {b}"
-                p.font.size = Pt(14)
-                p.font.color.rgb = t["dark"]
+            for idx, b_text in enumerate(cards_data):
+                r_i = idx // cols_n
+                c_i = idx % cols_n
+                cx = Inches(0.6 + c_i * (cw + gap_x))
+                cy = Inches(1.25 + r_i * (ch + gap_y))
 
-            illus_bytes = generate_slide_illustration_bytes(
-                theme_key,
-                slide_title,
-                s_idx,
-                str(item_style.get("primaryHex") or deck_style.get("primaryHex") or ""),
-                str(item_style.get("accentHex") or deck_style.get("accentHex") or ""),
-            )
-            sl.shapes.add_picture(io.BytesIO(illus_bytes), Inches(8.6), Inches(1.25), Inches(4.1), body_max_h)
+                card = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, cx, cy, Inches(cw), Inches(ch))
+                card.fill.solid()
+                card.fill.fore_color.rgb = RGBColor(255, 255, 255)
+                card.line.color.rgb = st["border"]
+                card.line.width = Pt(1)
+
+                left_bar = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, cx, cy, Inches(0.08), Inches(ch))
+                left_bar.fill.solid()
+                left_bar.fill.fore_color.rgb = st["primary"]
+                left_bar.line.fill.background()
+
+                num_badge = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, cx + Inches(0.26), cy + Inches(0.22), Inches(0.46), Inches(0.32))
+                num_badge.fill.solid()
+                num_badge.fill.fore_color.rgb = st["primary_soft"]
+                num_badge.line.fill.background()
+                np_tf = num_badge.text_frame
+                np_tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+                np_p = np_tf.paragraphs[0]
+                np_p.alignment = PP_ALIGN.CENTER
+                np_p.text = f"{idx + 1:02d}"
+                np_p.font.size = Pt(10.5)
+                np_p.font.bold = True
+                np_p.font.color.rgb = st["primary"]
+
+                btb = sl.shapes.add_textbox(cx + Inches(0.26), cy + Inches(0.64), Inches(cw - 0.5), Inches(max(0.8, ch - 0.78)))
+                btf = btb.text_frame
+                btf.word_wrap = True
+                _add_rich_paragraph(btf.paragraphs[0], b_text, 13.5, st["dark"], st["primary"])
 
         notes = _clean_text(item.get("speakerNotes"))
         if notes:

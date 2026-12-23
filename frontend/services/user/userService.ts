@@ -54,6 +54,28 @@ class UserService {
         throw await extractApiError(response, "Tạo nhân viên thất bại");
     }
 
+    public async updateUser(
+        id: number | string,
+        data: { name?: string; role?: string; departmentId?: number | string | null }
+    ): Promise<UserDto> {
+        const response = await apiClient.put(`${this.baseUrl}/${id}`, JSON.stringify(data));
+        if (response.ok) {
+            return await response.json();
+        }
+        throw await extractApiError(response, "Cập nhật nhân viên thất bại");
+    }
+
+    public async resetPassword(id: number | string, newPassword: string): Promise<{ message: string }> {
+        const response = await apiClient.post(
+            `${this.baseUrl}/${id}/reset-password`,
+            JSON.stringify({ newPassword })
+        );
+        if (response.ok) {
+            return await response.json();
+        }
+        throw await extractApiError(response, "Đặt lại mật khẩu thất bại");
+    }
+
     public async updateStatus(id: number | string, status: string): Promise<UserDto> {
         const response = await apiClient.patch(`${this.baseUrl}/${id}/status`, JSON.stringify({ status }));
         if (response.ok) {

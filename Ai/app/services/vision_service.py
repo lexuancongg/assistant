@@ -89,47 +89,82 @@ class VisionService:
                 mime_type=mime_type
             )
 
-            # Danh sách model thử nghiệm theo thứ tự ưu tiên
-            models_to_try = [
-                self.model,
-                "gemini-2.5-flash",
-                "gemini-1.5-flash",
-                "gemini-3.1-flash-lite"
-            ]
-            seen = set()
-            unique_models = [m for m in models_to_try if not (m in seen or seen.add(m))]
+            # Chỉ dùng model đang hoạt động (bỏ các model cũ 404 như gemini-2.5-flash / 1.5-flash)
+            unique_models = [self.model]
 
             for model_name in unique_models:
-                try:
-                    response = retry(
-                        lambda: self.client.models.generate_content(
+                for attempt in range(3):
+                    try:
+                        response = self.client.models.generate_content(
                             model=model_name,
                             contents=[
                                 image_part,
                                 UNIVERSAL_VISION_PROMPT
                             ]
-                        ),
-                        max_retry=2
-                    )
+                        )
 
-                    if response and response.text and response.text.strip():
-                        result = response.text.strip()
-                        # Bỏ qua nếu chỉ là biểu tượng trang trí
-                        if "[Biểu tượng trang trí]" in result and len(result) < 60:
-                            logger.info("Bỏ qua ảnh biểu tượng trang trí không mang thông tin.")
-                            return None
-                        return result
-
-                except Exception as model_err:
-                    err_msg = str(model_err)
-                    logger.warning(f"Vision model {model_name} gặp vấn đề ({err_msg}). Đang thử giải pháp tiếp theo...")
-                    if "RESOURCE_EXHAUSTED" in err_msg or "429" in err_msg:
-                        # Tạm dừng 2 giây trước khi thử model tiếp theo để tránh bão request
-                        time.sleep(2)
-                    continue
+                        if response and response.text and response.text.strip():
+                            result = response.text.strip()
+                            if "[Biểu tượng trang trí]" in result and len(result) < 60:
+                                logger.info("Bỏ qua ảnh biểu tượng trang trí không mang thông tin.")
+                                return None
+                            return result
+                        break
+                    except Exception as model_err:
+                        err_msg = str(model_err)
+                        if ("RESOURCE_EXHAUSTED" in err_msg or "429" in err_msg) and attempt < 2:
+                            wait_sec = 8 * (attempt + 1)
+                            logger.warning("Vision API 429 cho %s, đợi %ds rồi thử lại...", model_name, wait_sec)
+                            time.sleep(wait_sec)
+                            continue
+                        logger.warning("Vision model %s gặp vấn đề: %s", model_name, err_msg[:220])
+                        break
 
             return None
 
         except Exception as e:
             logger.error(f"Lỗi khi phân tích hình ảnh qua VisionService: {e}")
             return None
+
+    def analyze_page_batch(self, page_items: list[tuple[int, bytes]]) -> Optional[str]:
+        """
+        Gửi gộp tối đa 4 trang scan PDF trong 1 lần gọi Gemini Vision để giảm 4x số request
+        (tránh chạm hạn mức 15 RPM Free Tier) và giữ đúng mốc --- [TRANG N] --- cho từng trang.
+        """
+        if not self.client or not page_items:
+            return None
+
+        contents: list = []
+        page_nums = [p for p, _ in page_items]
+        for page_num, img_bytes in page_items:
+            contents.append(f"=== BẮT ĐẦU TRANG {page_num} ===")
+            contents.append(types.Part.from_bytes(data=img_bytes, mime_type="image/jpeg"))
+
+        batch_prompt = f"""Bạn là chuyên gia OCR & phân tích tài liệu đa phương tiện.
+Hãy trích xuất ĐẦY ĐỦ, CHÍNH XÁC toàn bộ chữ viết và bảng biểu (dạng Markdown `| ... |`) của từng trang trong danh sách trang {page_nums} phía trên.
+
+QUY TẮC BẮT BUỘC:
+1. Bắt đầu mỗi trang bằng đúng dòng tiêu đề: `--- [TRANG <số trang>] ---`
+2. Giữ nguyên vẹn mọi con số, mã học phần, tên môn học, điều kiện tiên quyết (`-`, `+`), số tín chỉ, tiêu đề, không bỏ sót bất kỳ hàng nào trong bảng.
+3. Không thêm lời bình luận hay tóm tắt ngoài nội dung có thật trên trang."""
+        contents.append(batch_prompt)
+
+        for attempt in range(3):
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                )
+                if response and response.text and response.text.strip():
+                    return response.text.strip()
+                return None
+            except Exception as err:
+                err_msg = str(err)
+                if ("RESOURCE_EXHAUSTED" in err_msg or "429" in err_msg) and attempt < 2:
+                    wait_sec = 12 * (attempt + 1)
+                    logger.warning("Batch Vision 429 cho trang %s, đợi %ds rồi thử lại...", page_nums, wait_sec)
+                    time.sleep(wait_sec)
+                    continue
+                logger.warning("Batch Vision lỗi cho trang %s: %s", page_nums, err_msg[:220])
+                return None
+        return None

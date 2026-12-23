@@ -93,6 +93,9 @@ function clearAuthStorage() {
                 storage.removeItem('accessToken');
                 storage.removeItem('refreshToken');
                 storage.removeItem('authUsername');
+                storage.removeItem('user');
+                storage.removeItem('gemini_drive_active_session_id');
+                storage.removeItem('gemini_drive_chat_sessions_v2');
             }
         }
     } catch (e) {}
@@ -290,17 +293,21 @@ const callApi = async (
         }
     }
 
-    // Handle 401 Unauthorized or 403 on expired token
-    if ((response.status === 401 || (response.status === 403 && token)) && !targetUrl.includes('/auth/login') && !targetUrl.includes('/auth/register')) {
+    // Handle 401 Unauthorized ONLY (never rotate refresh token on legitimate 403 Forbidden!)
+    const isAuthEndpoint =
+        targetUrl.includes('/auth/login') ||
+        targetUrl.includes('/auth/register') ||
+        targetUrl.includes('/auth/google-login') ||
+        targetUrl.includes('/auth/logout') ||
+        targetUrl.includes('/auth/refresh');
+    if (response.status === 401 && !isAuthEndpoint) {
         if (!_retry) {
             const refreshed = await tryRefreshToken();
             if (refreshed) {
                 return callApi(method, endPoint, data, contentType, true, quiet);
             }
         }
-        if (response.status === 401) {
-            redirectToLogin();
-        }
+        redirectToLogin();
     }
 
     return response;

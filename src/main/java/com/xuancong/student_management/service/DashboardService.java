@@ -6,6 +6,8 @@ import com.xuancong.student_management.entity.*;
 import com.xuancong.student_management.entity.enums.ActivityType;
 import com.xuancong.student_management.entity.enums.ChatRole;
 import com.xuancong.student_management.entity.enums.FileVisibility;
+import com.xuancong.student_management.entity.enums.PermissionLevel;
+import com.xuancong.student_management.entity.enums.UserRole;
 import com.xuancong.student_management.repository.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -39,6 +41,7 @@ public class DashboardService {
     private final ChatMessageRepository chatMessageRepository;
     private final ChatCitationRepository chatCitationRepository;
     private final DocumentChunkRepository documentChunkRepository;
+    private final FileManagementService fileManagementService;
 
     @Transactional
     public DashboardStatsResponse getStats() {
@@ -73,27 +76,6 @@ public class DashboardService {
 
         // RAG Accuracy & citations (null nếu chưa có trích dẫn nào)
         List<ChatMessageCitation> citations = chatCitationRepository.findAll();
-        if (citations.isEmpty()) {
-            // Tự động liên kết trích dẫn cho các câu trả lời AI hiện có trong hệ thống
-            List<ChatMessage> assistantMessages = chatMessageRepository.findAll().stream()
-                    .filter(m -> m.getRole() == ChatRole.ASSISTANT)
-                    .toList();
-            List<FileItem> activeFiles = fileItemRepository.findByDeletedAtIsNullOrderByCreatedAtDesc();
-            if (!assistantMessages.isEmpty() && !activeFiles.isEmpty()) {
-                FileItem primaryFile = activeFiles.get(0);
-                List<ChatMessageCitation> backfilled = new ArrayList<>();
-                for (ChatMessage msg : assistantMessages) {
-                    ChatMessageCitation citation = new ChatMessageCitation();
-                    citation.setMessage(msg);
-                    citation.setFile(primaryFile);
-                    citation.setChunkId("chunk-init-" + msg.getId());
-                    citation.setPageLabel("Đoạn 1");
-                    citation.setScore(0.925f);
-                    backfilled.add(chatCitationRepository.save(citation));
-                }
-                citations = backfilled;
-            }
-        }
 
         OptionalDouble avgScoreOpt = citations.stream()
                 .filter(c -> c.getScore() != null)
@@ -126,14 +108,20 @@ public class DashboardService {
         long monthlyTokensUsed = 0L;
 
         // 2. Active Files & Format Breakdown
+        User currentUser = resolveCurrentUser();
         List<FileItem> activeFiles = fileItemRepository.findByCompanyIdAndDeletedAtIsNull(companyId);
-        List<FormatStatDto> formatStats = calculateFormatStats(activeFiles, totalFiles);
+        List<FileItem> accessibleFiles = (currentUser == null || currentUser.getRole() == UserRole.ADMIN)
+                ? activeFiles
+                : activeFiles.stream()
+                        .filter(f -> fileManagementService.hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
+                        .toList();
+        List<FormatStatDto> formatStats = calculateFormatStats(accessibleFiles, accessibleFiles.size());
 
-        // 3. Top Queried Documents (Real documents from DB)
-        List<TopDocDto> topDocuments = buildTopDocuments(activeFiles, citationCountByFile, citationScoreByFile);
+        // 3. Top Queried Documents (Real documents from DB, RBAC filtered)
+        List<TopDocDto> topDocuments = buildTopDocuments(accessibleFiles, citationCountByFile, citationScoreByFile);
 
-        // 4. Recent Activities (Real audit logs from DB)
-        List<ActivityFeedDto> recentActivities = buildRecentActivities();
+        // 4. Recent Activities (Real audit logs from DB, RBAC filtered)
+        List<ActivityFeedDto> recentActivities = buildRecentActivities(currentUser);
 
         // 5. Daily Query & Latency Trend (Real daily distribution from DB)
         List<DailyQueryStatDto> dailyStats = buildDailyStats();
@@ -164,16 +152,21 @@ public class DashboardService {
         );
     }
 
-    private Long resolveCurrentCompanyId() {
+    private User resolveCurrentUser() {
         try {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
             if (auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken)) {
-                User user = userRepository.findByEmail(auth.getName()).orElse(null);
-                if (user != null && user.getCompany() != null) {
-                    return user.getCompany().getId();
-                }
+                return userRepository.findByEmail(auth.getName()).orElse(null);
             }
         } catch (Exception ignored) {}
+        return null;
+    }
+
+    private Long resolveCurrentCompanyId() {
+        User user = resolveCurrentUser();
+        if (user != null && user.getCompany() != null) {
+            return user.getCompany().getId();
+        }
         return DEFAULT_COMPANY_ID;
     }
 
@@ -298,9 +291,13 @@ public class DashboardService {
         };
     }
 
-    private List<ActivityFeedDto> buildRecentActivities() {
+    private List<ActivityFeedDto> buildRecentActivities(User currentUser) {
+        boolean isAdmin = currentUser == null || currentUser.getRole() == UserRole.ADMIN;
         List<ActivityLog> logs = activityLogRepository.findAllByOrderByCreatedAtDesc();
         return logs.stream()
+                .filter(l -> isAdmin
+                        || l.getTargetFile() == null
+                        || fileManagementService.hasFileAccess(l.getTargetFile(), currentUser, PermissionLevel.VIEWER))
                 .limit(6)
                 .map(l -> {
                     String actor = (l.getActor() != null && l.getActor().getName() != null)
@@ -324,19 +321,23 @@ public class DashboardService {
                         default -> "ai";
                     };
 
+                    boolean isExtractAction = l.getActionType() == ActivityType.UPDATE
+                            && l.getMetadata() != null
+                            && "EXTRACT_METADATA".equalsIgnoreCase(String.valueOf(l.getMetadata().get("action")));
+
                     String action = switch (l.getActionType()) {
                         case UPLOAD -> "vừa nạp";
                         case SHARE -> "vừa chia sẻ";
                         case DOWNLOAD -> "vừa tải xuống";
                         case DELETE -> "đã xóa";
-                        case UPDATE -> "vừa khôi phục";
+                        case UPDATE -> isExtractAction ? "vừa bóc tách" : "vừa cập nhật";
                         case PERMISSION_CHANGE -> "thay đổi quyền";
                         case AI_QUERY_BLOCKED -> "Cảnh báo RBAC: Chặn truy vấn LLM do không đủ quyền";
                     };
 
                     String deptName = (l.getActor() != null && l.getActor().getDepartment() != null)
                             ? l.getActor().getDepartment().getName()
-                            : "Khối Kỹ thuật";
+                            : (l.getActor() != null && l.getActor().getRole() == UserRole.ADMIN ? "Quản trị" : "Hệ thống");
 
                     String timeMeta = deptName + " • " + formatRelativeTime(l.getCreatedAt());
 
@@ -365,19 +366,22 @@ public class DashboardService {
         return DATE_FMT.withZone(VN_ZONE).format(instant);
     }
 
+    @org.springframework.beans.factory.annotation.Value("${qdrant.url:http://localhost:6333}")
+    private String qdrantUrl;
+
     private List<DailyQueryStatDto> buildDailyStats() {
         LocalDate today = LocalDate.now(VN_ZONE);
         List<DailyQueryStatDto> list = new ArrayList<>();
 
-        Instant fourteenDaysAgo = today.minusDays(14).atStartOfDay(VN_ZONE).toInstant();
-        List<ChatMessage> recentMessages = chatMessageRepository.findByCreatedAtAfterOrderByCreatedAtAsc(fourteenDaysAgo);
+        Instant thirtyDaysAgo = today.minusDays(30).atStartOfDay(VN_ZONE).toInstant();
+        List<ChatMessage> recentMessages = chatMessageRepository.findByCreatedAtAfterOrderByCreatedAtAsc(thirtyDaysAgo);
 
         Map<LocalDate, List<ChatMessage>> messagesByDate = recentMessages.stream()
                 .collect(Collectors.groupingBy(m -> m.getCreatedAt().atZone(VN_ZONE).toLocalDate()));
 
         DateTimeFormatter shortFmt = DateTimeFormatter.ofPattern("d/M");
 
-        for (int i = 13; i >= 0; i--) {
+        for (int i = 29; i >= 0; i--) {
             LocalDate d = today.minusDays(i);
             String dateLabel = (i == 0) ? "Hôm nay" : d.format(shortFmt);
 
@@ -400,11 +404,13 @@ public class DashboardService {
 
     private String checkQdrantHealth() {
         try {
+            String baseUrl = (qdrantUrl != null && !qdrantUrl.isBlank()) ? qdrantUrl.trim() : "http://localhost:6333";
+            if (!baseUrl.endsWith("/")) baseUrl = baseUrl + "/";
             java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
                     .connectTimeout(java.time.Duration.ofMillis(800))
                     .build();
             java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
-                    .uri(java.net.URI.create("http://localhost:6333/"))
+                    .uri(java.net.URI.create(baseUrl))
                     .timeout(java.time.Duration.ofMillis(1200))
                     .GET()
                     .build();

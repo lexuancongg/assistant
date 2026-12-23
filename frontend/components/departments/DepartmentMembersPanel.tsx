@@ -327,9 +327,9 @@ export default function DepartmentMembersPanel({
                         left: `${roleCoords.left}px`,
                     }}
                     onClick={(e) => e.stopPropagation()}
-                    className="w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-[9999] text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200"
+                    className="w-48 bg-white dark:bg-[#282A2C] border border-[#E0E2E0] dark:border-neutral-700 rounded-xl shadow-[0_2px_6px_2px_rgba(60,64,67,0.15)] py-1.5 z-[9999] text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-[#1F1F1F] dark:text-[#E3E3E3]"
                 >
-                    {(['Quản trị viên', 'Quản lý', 'Thành viên'] as const).map((roleOption) => {
+                    {(['Quản lý', 'Thành viên'] as const).map((roleOption) => {
                         const activeMember = members.find(m => m.userId === openRoleUserId);
                         const isSelected = activeMember?.role === roleOption;
                         return (

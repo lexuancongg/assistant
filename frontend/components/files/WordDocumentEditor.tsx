@@ -254,8 +254,9 @@ export default function WordDocumentEditor({
         setSelectedSize(sizeVal);
         // Trong contentEditable chuẩn, dùng font size qua span style
         const selection = window.getSelection();
-        if (selection && selection.rangeCount > 0) {
+        if (selection && selection.rangeCount > 0 && editorRef.current) {
             const range = selection.getRangeAt(0);
+            if (!editorRef.current.contains(range.commonAncestorContainer)) return;
             const span = document.createElement('span');
             span.style.fontSize = sizeVal;
             span.appendChild(range.extractContents());

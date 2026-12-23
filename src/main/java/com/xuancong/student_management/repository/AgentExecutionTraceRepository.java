@@ -12,5 +12,7 @@ import java.util.UUID;
 public interface AgentExecutionTraceRepository extends JpaRepository<AgentExecutionTrace, Long> {
     List<AgentExecutionTrace> findByMessage_IdOrderByStepOrderAsc(Long messageId);
 
+    List<AgentExecutionTrace> findByMessage_IdInOrderByStepOrderAsc(Collection<Long> messageIds);
+
     void deleteByMessage_IdIn(Collection<Long> messageIds);
 }

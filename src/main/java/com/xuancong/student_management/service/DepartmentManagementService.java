@@ -39,7 +39,7 @@ public class    DepartmentManagementService {
                 return currentUser.getCompany().getId();
             }
         }
-        return 1L;
+        throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Không xác định được tổ chức của tài khoản hiện tại");
     }
 
     @Transactional(readOnly = true)
@@ -78,8 +78,8 @@ public class    DepartmentManagementService {
         User user = requireUserInCompany(request.userId(), companyId);
 
         user.setDepartment(dept);
-        if (request.role() != null && !request.role().isBlank()) {
-            user.setRole(parseUserRole(request.role()));
+        if (request.role() != null && !request.role().isBlank() && user.getRole() != UserRole.ADMIN) {
+            user.setRole(parseDepartmentMemberRole(request.role()));
         }
         userRepository.save(user);
 
@@ -95,22 +95,24 @@ public class    DepartmentManagementService {
         if (user.getDepartment() == null || !deptId.equals(user.getDepartment().getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Nhân viên không thuộc phòng ban này");
         }
-        user.setRole(parseUserRole(roleStr));
+        if (user.getRole() == UserRole.ADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Không thể thay đổi quyền hệ thống của Quản trị viên từ phòng ban");
+        }
+        user.setRole(parseDepartmentMemberRole(roleStr));
         userRepository.save(user);
 
         List<User> members = userRepository.findByDepartmentId(deptId);
         return toResponse(dept, members);
     }
 
-    private UserRole parseUserRole(String roleStr) {
+    private UserRole parseDepartmentMemberRole(String roleStr) {
         if (roleStr == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Role is required");
         }
         return switch (roleStr.trim()) {
-            case "ADMIN", "Quản trị viên" -> UserRole.ADMIN;
             case "MANAGER", "Quản lý", "Trưởng phòng" -> UserRole.MANAGER;
             case "USER", "Thành viên" -> UserRole.USER;
-            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role: " + roleStr);
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Vai trò phòng ban chỉ hỗ trợ Thành viên hoặc Quản lý");
         };
     }
 

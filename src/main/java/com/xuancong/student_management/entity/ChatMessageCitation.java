@@ -38,4 +38,8 @@ public class ChatMessageCitation {
 
     @Column
     private Float score; // độ tương đồng cosine trả về từ Qdrant
+
+    // Nội dung đoạn trích dẫn thực tế từ tài liệu để hiển thị làm bằng chứng cho người dùng
+    @Column(name = "snippet_content", columnDefinition = "TEXT")
+    private String snippetContent;
 }

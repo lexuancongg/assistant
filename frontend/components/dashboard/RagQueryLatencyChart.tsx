@@ -24,7 +24,7 @@ export default function RagQueryLatencyChart({ dailyStats }: RagQueryLatencyChar
     }, []);
 
     const sourceData = dailyStats && dailyStats.length > 0 ? dailyStats : [];
-    const data = range === '7' ? sourceData.slice(-7) : sourceData;
+    const data = range === '7' ? sourceData.slice(-7) : range === '14' ? sourceData.slice(-14) : sourceData.slice(-30);
     const peak = data.length > 0
         ? data.reduce((max, cur) => (cur.queries > max.queries ? cur : max), data[0])
         : null;

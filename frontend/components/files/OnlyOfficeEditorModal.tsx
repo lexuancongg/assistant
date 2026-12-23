@@ -163,14 +163,6 @@ export default function OnlyOfficeEditorModal({
                 changeDescription: changeDescription.trim() || undefined
             });
             toast.success('Đang lưu tài liệu...');
-            if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('activity-log-updated'));
-            }
-            if (onFileSaved) onFileSaved();
-        } catch (err: any) {
-            toast.error(err?.message || 'Có lỗi xảy ra khi lưu tùy chọn');
-        } finally {
-            setIsSaving(false);
             setShowConfirmModal(false);
             if (docEditorInstance.current && typeof docEditorInstance.current.destroyEditor === 'function') {
                 try {
@@ -178,7 +170,15 @@ export default function OnlyOfficeEditorModal({
                 } catch (e) {}
                 docEditorInstance.current = null;
             }
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('activity-log-updated'));
+            }
+            if (onFileSaved) onFileSaved();
             onClose();
+        } catch (err: any) {
+            toast.error(err?.message || 'Có lỗi xảy ra khi lưu tùy chọn');
+        } finally {
+            setIsSaving(false);
         }
     };
 

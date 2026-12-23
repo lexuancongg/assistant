@@ -90,22 +90,8 @@ export default function DashboardPage() {
 
     return (
         <div className="flex-1 h-full w-full overflow-y-auto bg-white dark:bg-slate-950 scrollbar-thin">
-            <div className="px-6 pt-4 pb-16 space-y-4 max-w-[1600px] mx-auto w-full">
-                {/* 1. Hero Banner */}
-                <RagHeroBanner
-                    userName={currentUser.name}
-                    userRole={currentUser.role}
-                    departmentName={currentUser.department}
-                    totalFiles={stats?.totalFiles ?? 0}
-                    indexedFiles={stats?.aiIndexedFiles ?? 0}
-                    accuracy={stats?.ragAccuracy ?? null}
-                    latencyMs={stats?.averageLatencyMs ?? null}
-                    qdrantStatus={stats?.qdrantStatus ?? 'OPERATIONAL'}
-                    onUploadClick={() => setShowUploadModal(true)}
-                    onReindex={() => loadData(false)}
-                />
-
-                {/* 2. KPI Metrics Grid */}
+            <div className="px-6 pt-5 pb-16 space-y-4 max-w-[1600px] mx-auto w-full">
+                {/* 1. KPI Metrics Grid */}
                 <RagKpiGrid
                     totalFiles={stats?.totalFiles ?? 0}
                     vectorIndexed={stats?.aiIndexedFiles ?? 0}

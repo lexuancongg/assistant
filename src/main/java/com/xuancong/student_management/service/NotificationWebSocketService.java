@@ -111,26 +111,39 @@ public class NotificationWebSocketService {
         }
 
         if (permissions.isEmpty()) {
-            // Folder mặc định: Gửi toàn công ty
-            if (fileItem.getCompany() != null && fileItem.getCompany().getId() != null) {
+            // Chỉ gửi toàn công ty nếu thư mục thực sự đặt phạm vi COMPANY_WIDE
+            if (fileItem.getFolder() != null
+                    && "COMPANY_WIDE".equalsIgnoreCase(fileItem.getFolder().getAccessScope())
+                    && fileItem.getCompany() != null && fileItem.getCompany().getId() != null) {
                 sendToCompany(fileItem.getCompany().getId(), notif);
             }
             return;
         }
 
+        Set<Long> deniedUserIds = new HashSet<>();
         for (FolderPermission p : permissions) {
-            if (p.getSubjectType() == PermissionSubjectType.DEPARTMENT && p.getSubjectId() != null) {
-                sendToDepartment(p.getSubjectId(), notif);
+            if (p.getLevel() == com.xuancong.student_management.entity.enums.PermissionLevel.DENY
+                    && p.getSubjectType() == PermissionSubjectType.USER && p.getSubjectId() != null) {
+                deniedUserIds.add(p.getSubjectId());
+            }
+        }
 
+        for (FolderPermission p : permissions) {
+            if (p.getLevel() == com.xuancong.student_management.entity.enums.PermissionLevel.DENY) {
+                continue;
+            }
+            if (p.getSubjectType() == PermissionSubjectType.DEPARTMENT && p.getSubjectId() != null) {
                 List<User> deptUsers = userRepository.findByDepartmentId(p.getSubjectId());
                 for (User u : deptUsers) {
-                    if (u != null && u.getId() != null && !notifiedUsers.contains(u.getId())) {
+                    if (u != null && u.getId() != null
+                            && !deniedUserIds.contains(u.getId())
+                            && !notifiedUsers.contains(u.getId())) {
                         notifiedUsers.add(u.getId());
                         sendToUser(u.getId(), notif);
                     }
                 }
             } else if (p.getSubjectType() == PermissionSubjectType.USER && p.getSubjectId() != null) {
-                if (!notifiedUsers.contains(p.getSubjectId())) {
+                if (!deniedUserIds.contains(p.getSubjectId()) && !notifiedUsers.contains(p.getSubjectId())) {
                     notifiedUsers.add(p.getSubjectId());
                     sendToUser(p.getSubjectId(), notif);
                 }

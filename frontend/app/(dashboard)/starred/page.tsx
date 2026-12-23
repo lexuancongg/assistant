@@ -217,6 +217,7 @@ export default function StarredPage() {
 
     // Context menu
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: FileItemDto } | null>(null);
+    const contextMenuRef = useRef<HTMLDivElement>(null);
     const [openedFilesMap, setOpenedFilesMap] = useState<Record<string, number>>({});
     const [sharedFileIds, setSharedFileIds] = useState<string[]>([]);
     const [shareTarget, setShareTarget] = useState<{ isOpen: boolean; fileId?: string | number; fileName?: string }>({ isOpen: false });
@@ -371,19 +372,38 @@ export default function StarredPage() {
         return isNaN(t) ? 0 : t;
     };
 
-    // Close dropdowns on outside click
+    // Close dropdowns & context menu on outside mousedown, Escape key, or scroll
     useEffect(() => {
-        const handleClickOutside = (e: MouseEvent) => {
-            if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        const handleMouseDownOutside = (e: MouseEvent) => {
+            const target = e.target as Node | null;
+            if (sortMenuRef.current && target && !sortMenuRef.current.contains(target)) {
                 setShowSortMenu(false);
             }
-            if (!(e.target as HTMLElement).closest('.filter-pill-container')) {
+            if (!(e.target instanceof Element) || !e.target.closest('.filter-pill-container')) {
                 setOpenFilterDropdown(null);
             }
+            if (contextMenuRef.current && target && !contextMenuRef.current.contains(target)) {
+                setContextMenu(null);
+            }
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setContextMenu(null);
+                setOpenFilterDropdown(null);
+                setShowSortMenu(false);
+            }
+        };
+        const handleScroll = () => {
             setContextMenu(null);
         };
-        window.addEventListener('click', handleClickOutside);
-        return () => window.removeEventListener('click', handleClickOutside);
+        document.addEventListener('mousedown', handleMouseDownOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('scroll', handleScroll, true);
+        return () => {
+            document.removeEventListener('mousedown', handleMouseDownOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('scroll', handleScroll, true);
+        };
     }, []);
 
     // Filter & Sort Starred Files
@@ -1003,7 +1023,7 @@ export default function StarredPage() {
                                                         </button>
 
                                                         {/* Shared icon if shared */}
-                                                        {(file as any).isSharedWithMe && (
+                                                        {(sharedFileIds.includes(String(file.id)) || (file as any).isSharedWithMe) && (
                                                             <span title="Đã chia sẻ">
                                                                 <Users className="w-3.5 h-3.5 text-gray-400 shrink-0" />
                                                             </span>
@@ -1050,14 +1070,14 @@ export default function StarredPage() {
 
                                                 {/* 6. Quick Action Column */}
                                                 <td className="py-2 pr-3 text-right">
-                                                    <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                    <div className="flex items-center justify-end gap-1">
                                                         <button
                                                             type="button"
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
                                                                 handleDownloadFile(file);
                                                             }}
-                                                            className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 transition cursor-pointer"
+                                                            className="p-1.5 rounded-full text-[#444746] dark:text-slate-400 hover:text-[#1F1F1F] dark:hover:text-slate-100 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] opacity-0 group-hover:opacity-100 transition cursor-pointer"
                                                             title="Tải xuống"
                                                         >
                                                             <Download className="w-3.5 h-3.5" />
@@ -1065,10 +1085,10 @@ export default function StarredPage() {
                                                         <button
                                                             type="button"
                                                             onClick={(e) => handleContextMenu(file, e)}
-                                                            className="p-1 rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-slate-100 hover:bg-gray-200/70 transition cursor-pointer"
+                                                            className="p-1.5 rounded-full text-[#444746] dark:text-slate-400 hover:text-[#1F1F1F] dark:hover:text-slate-100 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition cursor-pointer"
                                                             title="Tùy chọn khác"
                                                         >
-                                                            <MoreVertical className="w-3.5 h-3.5" />
+                                                            <MoreVertical className="w-4 h-4" />
                                                         </button>
                                                     </div>
                                                 </td>
@@ -1229,6 +1249,8 @@ export default function StarredPage() {
             {/* 5. Custom Context Menu on Right Click */}
             {contextMenu && (
                 <div
+                    ref={contextMenuRef}
+                    role="menu"
                     style={{ left: contextMenu.x, top: contextMenu.y }}
                     className="fixed z-50 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-xl py-1 text-xs select-none"
                     onClick={(e) => e.stopPropagation()}

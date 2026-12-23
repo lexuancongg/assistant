@@ -30,6 +30,13 @@ public class FileManagementController {
         return ResponseEntity.ok(fileManagementService.getActiveFiles());
     }
 
+    @GetMapping("/hybrid-search")
+    public ResponseEntity<List<Map<String, Object>>> hybridSearch(
+            @RequestParam(value = "q", defaultValue = "") String query
+    ) {
+        return ResponseEntity.ok(fileManagementService.hybridSearch(query));
+    }
+
     @GetMapping("/shared-with-me")
     public ResponseEntity<List<FileItemResponse>> getSharedWithMeFiles() {
         return ResponseEntity.ok(fileManagementService.getSharedWithMeFiles());
@@ -78,6 +85,28 @@ public class FileManagementController {
     @GetMapping("/{id}/preview-url")
     public ResponseEntity<Map<String, String>> getPreviewUrl(@PathVariable Long id) {
         return ResponseEntity.ok(fileManagementService.getPreviewUrl(id));
+    }
+
+    @PostMapping("/{id}/evidence-highlight")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Map<String, Object>> highlightPdfEvidence(
+            @PathVariable Long id,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        Integer pageHint = null;
+        List<String> terms = List.of();
+        String snippet = null;
+        if (body != null) {
+            Object p = body.get("pageHint");
+            if (p instanceof Number n) pageHint = n.intValue();
+            Object t = body.get("terms");
+            if (t instanceof List<?> list) {
+                terms = list.stream().filter(java.util.Objects::nonNull).map(Object::toString).toList();
+            }
+            Object s = body.get("snippet");
+            if (s != null) snippet = s.toString();
+        }
+        return ResponseEntity.ok(fileManagementService.highlightPdfEvidence(id, pageHint, terms, snippet));
     }
 
     @GetMapping("/{id}/text")

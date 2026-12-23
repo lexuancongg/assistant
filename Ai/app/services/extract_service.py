@@ -22,8 +22,36 @@ class ExtractService:
 
     def extract(self, request: ExtractRequest):
 
-        # 1. Đọc file (PDF / DOCX / IMAGE / EMAIL)
-        text = self.document_reader.read(request.filePath)
+        # 1. Nếu là PDF/DOCX đã được index đầy đủ trong Qdrant -> tái sử dụng toàn văn đã trích xuất
+        #    để tránh chạy lại OCR/Vision 2-3 phút gây timeout khi bóc tách hàng loạt.
+        ext = ""
+        if request.filePath:
+            clean_path = request.filePath.split("?")[0].lower()
+            if "." in clean_path:
+                ext = "." + clean_path.rsplit(".", 1)[-1]
+
+        reused_from_qdrant = False
+        text = ""
+        if request.documentId and ext in {".pdf", ".docx"}:
+            try:
+                existing_text = self.qdrant_service.get_document_full_text(request.documentId, max_chars=45000)
+                if existing_text and len(existing_text.strip()) >= 120:
+                    text = existing_text
+                    reused_from_qdrant = True
+                    logger.info(
+                        "Reused indexed Qdrant text (%d chars) for documentId=%s (%s)",
+                        len(text), request.documentId, ext
+                    )
+            except Exception as q_err:
+                logger.warning("Qdrant pre-check failed for documentId=%s: %s", request.documentId, q_err)
+
+        if not text:
+            try:
+                text = self.document_reader.read(request.filePath)
+            except Exception as read_err:
+                logger.warning("DocumentReader failed for %s (%s); trying Qdrant full-text fallback", request.filePath, read_err)
+                if request.documentId:
+                    text = self.qdrant_service.get_document_full_text(request.documentId, max_chars=45000)
 
         # 2. Validate text
         if not text or not text.strip():
@@ -31,6 +59,17 @@ class ExtractService:
 
         # 3. AI Extract (Structured Outputs + Multimodal Vision cho ảnh)
         ai_result = self.openai_service.extract(text, file_path=request.filePath)
+
+        # 4. Nếu đã tái sử dụng text từ Qdrant (tệp đã index sẵn), trả thẳng kết quả bóc tách ngay (2-3s)
+        if reused_from_qdrant:
+            return ExtractResponse(
+                documentType=ai_result.documentType.upper(),
+                summary=ai_result.summary,
+                ocrText=text,
+                metadata=ai_result.metadata,
+                chunks=[],
+                confidence=ai_result.confidence,
+            )
 
         # 4. Chunk text kèm Metadata hình ảnh (Visual Grounding Payload)
         chunk_items = self.chunk_service.chunk_with_metadata(text)

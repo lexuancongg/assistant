@@ -26,11 +26,36 @@ export interface ChatSessionSummaryDto {
     createdAt?: string;
 }
 
+export interface SourceCitationDto {
+    documentId?: number | string;
+    fileName?: string;
+    fileType?: string;
+    chunkId?: string;
+    chunkIndex?: number;
+    pageLabel?: string;
+    content?: string;
+    score?: number;
+}
+
 export interface ChatMessageDto {
     id?: number | string;
     messageId?: number | string;
     role: 'USER' | 'ASSISTANT' | 'user' | 'assistant';
     content: string;
+    intent?: string;
+    mode?: string;
+    groundednessScore?: number;
+    reasoningTrace?: Array<{
+        agentName?: string;
+        step?: string;
+        action?: string;
+        outputSummary?: string;
+        details?: string;
+        status?: string;
+    }>;
+    sources?: SourceCitationDto[];
+    latencyMs?: number;
+    feedback?: 'UP' | 'DOWN' | null;
 }
 
 export interface ChatSessionDetailDto {
@@ -119,6 +144,15 @@ class ChatService {
 
     public async deleteSession(sessionId: number | string): Promise<void> {
         const response = await apiClient.delete(`${this.managementUrl}/${sessionId}`);
+        if (response.ok) return;
+        throw response;
+    }
+
+    public async submitFeedback(messageId: number | string, feedback: 'UP' | 'DOWN'): Promise<void> {
+        const response = await apiClient.post(
+            `${this.managementUrl}/messages/${messageId}/feedback`,
+            JSON.stringify({ feedback })
+        );
         if (response.ok) return;
         throw response;
     }

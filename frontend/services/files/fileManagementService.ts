@@ -365,7 +365,13 @@ class FileManagementService {
     public async getFileExtraction(fileId: number | string): Promise<any> {
         const response = await apiClient.get(`${this.baseUrl}/${fileId}/extraction`);
         if (response.ok) {
-            return await response.json();
+            const text = await response.text();
+            if (!text || !text.trim()) return null;
+            try {
+                return JSON.parse(text);
+            } catch {
+                return null;
+            }
         }
         return null;
     }
