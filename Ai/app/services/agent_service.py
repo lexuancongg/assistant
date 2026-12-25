@@ -107,10 +107,12 @@ class EnterpriseAgentEngine:
             "4. HR_POLICY: Câu hỏi về quy chế nhân sự, lương thưởng, ngày nghỉ phép, bảo hiểm xã hội, thời gian thử việc, kỷ luật lao động...\n"
             "5. GENERAL_DOCUMENT_SEARCH: Các câu hỏi tra cứu kiến thức, nội dung quy trình hoặc thông tin tài liệu chung khác.\n\n"
             "Ngoài ra, nếu câu hỏi (hoặc ngữ cảnh lịch sử gần đây) đang nhắm tới một hoặc vài tệp cụ thể trong [DANH SÁCH TỆP HIỆN CÓ] "
-            "(kể cả khi người dùng dịch nghĩa Việt-Anh như 'file từ vựng' -> 'vocabulary.docx', viết tắt, hoặc gọi tên không đầy đủ), "
+            "(kể cả khi người dùng gọi bằng ngôn ngữ khác, viết tắt, hoặc gọi tên không đầy đủ), "
             "hãy liệt kê chính xác tên các tệp đó vào mảng `targetFiles`.\n"
-            "Và nếu câu hỏi hiện tại là câu hỏi nối tiếp có chứa đại từ/tham chiếu mơ hồ tới [LỊCH SỬ GẦN ĐÂY] (ví dụ: 'môn đó', 'người đó', 'còn ở Hà Đông thì sao', 'bao nhiêu tín chỉ', 'chi tiết hơn đi'), "
-            "hãy viết lại thành câu hỏi độc lập đầy đủ chủ ngữ/đối tượng trong trường `standaloneQuery` để truy vấn tài liệu chính xác (nếu câu hỏi đã đầy đủ nghĩa rồi thì giữ nguyên câu hỏi gốc).\n\n"
+            "Nếu câu hỏi là câu hỏi nối tiếp có chứa đại từ/tham chiếu mơ hồ tới [LỊCH SỬ GẦN ĐÂY], "
+            "hãy viết lại thành câu hỏi độc lập đầy đủ chủ ngữ/đối tượng trong trường `standaloneQuery` (nếu đã đầy đủ nghĩa thì giữ nguyên câu hỏi gốc).\n"
+            "Đánh dấu `isMultiDocComparison = true` nếu câu hỏi yêu cầu so sánh, đối chiếu hoặc tổng hợp trên nhiều tài liệu cùng lúc.\n"
+            "Đánh dấu `needsTabularAnalysis = true` nếu câu hỏi yêu cầu tính toán, đếm, tổng hợp, xếp hạng top/min/max hoặc lọc dữ liệu từ bảng tính (Excel/CSV).\n\n"
             "BẮT BUỘC trả về đúng định dạng JSON thuần túy:\n"
             "{\n"
             '  "intent": "FILE_METADATA_INQUIRY" | "CONTRACT_LEGAL_ANALYSIS" | "FINANCE_ACCOUNTING" | "HR_POLICY" | "GENERAL_DOCUMENT_SEARCH",\n'
@@ -118,7 +120,9 @@ class EnterpriseAgentEngine:
             '  "confidence": <số thực từ 0.0 đến 1.0>,\n'
             '  "reasoning": "<Lý do phân loại ngắn gọn trong 1 câu>",\n'
             '  "targetFiles": ["<tên tệp chính xác từ danh sách nếu có, hoặc mảng rỗng []>"],\n'
-            '  "standaloneQuery": "<Câu hỏi độc lập đã bổ sung ngữ cảnh lịch sử nếu cần, hoặc giữ nguyên câu hỏi gốc>"\n'
+            '  "standaloneQuery": "<Câu hỏi độc lập đã bổ sung ngữ cảnh lịch sử nếu cần, hoặc giữ nguyên câu hỏi gốc>",\n'
+            '  "isMultiDocComparison": <bool>,\n'
+            '  "needsTabularAnalysis": <bool>\n'
             "}"
         )
 
@@ -160,6 +164,8 @@ class EnterpriseAgentEngine:
                 "reasoning": data.get("reasoning", "Phân tích ngữ nghĩa tự động từ câu hỏi người dùng"),
                 "targetFiles": [str(f) for f in target_files if f],
                 "standaloneQuery": standalone_query,
+                "isMultiDocComparison": bool(data.get("isMultiDocComparison", False)),
+                "needsTabularAnalysis": bool(data.get("needsTabularAnalysis", False)),
             }
         except Exception as e:
             # Fallback an toàn nếu có sự cố mạng
@@ -170,6 +176,8 @@ class EnterpriseAgentEngine:
                 "reasoning": f"Phân loại mặc định dự phòng ({str(e)})",
                 "targetFiles": [],
                 "standaloneQuery": question,
+                "isMultiDocComparison": False,
+                "needsTabularAnalysis": False,
             }
 
     def _evaluate_groundedness_llm_judge(self, context_str: str, answer: str) -> Dict[str, Any]:
@@ -198,13 +206,14 @@ class EnterpriseAgentEngine:
             "QUY TẮC ĐÁNH GIÁ:\n"
             "1. Nếu toàn bộ thông tin/số liệu trong Answer đều có trong Context: groundednessScore từ 0.90 đến 1.0, hasHallucination = false.\n"
             "2. Nếu Answer chứa thông tin bịa đặt, suy diễn vượt quá những gì Context nêu: groundednessScore từ 0.0 đến 0.60, hasHallucination = true.\n"
-            "3. Nếu Answer trả lời chính xác rằng 'Không tìm thấy thông tin phù hợp trong tài liệu': groundednessScore = 1.0, hasHallucination = false, usedSourceIndices = [].\n"
+            "3. Nếu Answer khẳng định không tìm thấy thông tin phù hợp trong tài liệu (bằng bất kỳ ngôn ngữ nào): groundednessScore = 1.0, hasHallucination = false, isNotFound = true, usedSourceIndices = [].\n"
             "4. `usedSourceIndices`: mảng CHỈ CHỨA TỐI ĐA 1-2 số nguyên 1-based tương ứng với `[Đoạn X]` trong Context THỰC SỰ chứa bằng chứng trực tiếp chứng minh nội dung của Answer (xếp đoạn chứng minh chính xác nhất lên đầu; đa số câu hỏi chỉ cần ĐÚNG 1 đoạn). "
-            "TUYỆT ĐỐI BỎ QUA các đoạn chỉ trùng tên/mã nhưng thuộc bảng/mục khác không chứng minh cho câu trả lời (vd: hỏi môn tiên quyết thì CHỈ chọn đoạn chứa quan hệ tiên quyết/học trước, KHÔNG chọn bảng chuẩn đầu ra chỉ liệt kê tên môn).\n\n"
+            "TUYỆT ĐỐI BỎ QUA các đoạn chỉ trùng tên/mã nhưng thuộc bảng/mục khác không trực tiếp chứng minh cho câu trả lời.\n\n"
             "BẮT BUỘC TRẢ VỀ JSON THUẦN TÚY:\n"
             "{\n"
             '  "groundednessScore": <float từ 0.0 đến 1.0>,\n'
             '  "hasHallucination": <bool: true nếu có ảo giác, false nếu căn cứ chuẩn xác>,\n'
+            '  "isNotFound": <bool: true nếu câu trả lời báo không tìm thấy thông tin>,\n'
             '  "critique": "<Nhận xét ngắn gọn tiếng Việt 1 câu về tính trung thực của câu trả lời>",\n'
             '  "usedSourceIndices": [<danh sách số nguyên [Đoạn X] thực sự chứng minh câu trả lời, vd: [2]>]\n'
             "}"
@@ -249,6 +258,7 @@ class EnterpriseAgentEngine:
             return {
                 "groundednessScore": round(score, 2),
                 "hasHallucination": bool(data.get("hasHallucination", False)),
+                "isNotFound": bool(data.get("isNotFound", False)),
                 "critique": data.get("critique", "Câu trả lời đã được đối soát chéo và tuân thủ dữ liệu nội bộ."),
                 "usedSourceIndices": used_indices,
             }
@@ -256,6 +266,7 @@ class EnterpriseAgentEngine:
             return {
                 "groundednessScore": 0.88,
                 "hasHallucination": False,
+                "isNotFound": False,
                 "critique": f"Đối soát ngữ cảnh hoàn tất (Dự phòng: {str(e)})",
                 "usedSourceIndices": None,
             }
@@ -666,10 +677,7 @@ class EnterpriseAgentEngine:
         # 3. RERANK AGENT: Hybrid Cross-Scoring
         # -------------------------------------------------------------
         is_multi_doc = document_id is None and (not allowed_document_ids or len(allowed_document_ids) > 1)
-        q_low = effective_query.lower()
-        is_cross_doc_compare = is_multi_doc and any(
-            kw in q_low for kw in ("so sánh", "tổng hợp", "tất cả các", "các hợp đồng", "các kế hoạch", "các tài liệu", "liệt kê tất cả")
-        )
+        is_cross_doc_compare = is_multi_doc and bool(router_result.get("isMultiDocComparison", False))
         if detected_intent == "FILE_METADATA_INQUIRY" and is_multi_doc:
             top_n, max_per_doc = 10, 1
         elif is_cross_doc_compare:
@@ -743,6 +751,7 @@ class EnterpriseAgentEngine:
                     document_paths=document_paths,
                     retrieved_sources=retrieved_for_tabular,
                     history=history,
+                    needs_tabular_hint=bool(router_result.get("needsTabularAnalysis", False)),
                 )
                 if tabular_res:
                     traces.append(AgentTraceStep(
@@ -797,11 +806,11 @@ class EnterpriseAgentEngine:
         system_prompt = f"""Bạn là Trợ lý AI Cấp cao Doanh nghiệp (Enterprise AI Assistant) thông minh, chuẩn xác và tuân thủ nghiêm ngặt bảo mật thông tin.
 
 ### QUY TẮC PHẢN HỒI (BẮT BUỘC TUÂN THỦ):
-1. **TRỰC DIỆN, NGẮN GỌN**: Vào thẳng câu trả lời ngay từ câu đầu tiên. TUYỆT ĐỐI KHÔNG chào hỏi (CẤM "Chào bạn...", "Với tư cách là..."), KHÔNG kết luận xã giao.
+1. **TRỰC DIỆN, NGẮN GỌN & ĐÚNG NGÔN NGỮ**: Vào thẳng câu trả lời ngay từ câu đầu tiên, **trả lời bằng đúng ngôn ngữ của câu hỏi người dùng** (hỏi tiếng Việt trả lời tiếng Việt, hỏi tiếng Anh trả lời tiếng Anh). TUYỆT ĐỐI KHÔNG chào hỏi hay kết luận xã giao.
 2. **KIỂM SOÁT PHẠM VI & ĐỐI TƯỢNG TÀI LIỆU (QUAN TRỌNG NHẤT)**:
    - Danh sách các tệp người dùng CÓ QUYỀN TRUY CẬP nằm trong [CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG].
-   - **Khi người dùng tìm file, hỏi có file nào hay yêu cầu đưa/liệt kê file theo chủ đề** (ví dụ: "cho tôi file...", "tìm file...", "có file nào về...", ý định `FILE_METADATA_INQUIRY`):
-     + **ƯU TIÊN ĐỐI CHIẾU THEO NỘI DUNG THỰC TẾ** trong `[NGỮ CẢNH TRÍCH XUẤT XÁC THỰC TỪ NỘI DUNG TÀI LIỆU]` trước: bất kỳ tệp nào có đoạn trích nội dung liên quan đến chủ đề người dùng hỏi ĐỀU PHẢI ĐƯỢC LIỆT KÊ, **kể cả khi tên tệp không chứa từ khóa chủ đề** (ví dụ: tệp tên `tuyendung.md` nhưng nội dung bên trong là kế hoạch tuyển dụng thì vẫn là file kế hoạch).
+   - **Khi người dùng tìm file hoặc yêu cầu liệt kê file theo chủ đề** (ý định `FILE_METADATA_INQUIRY`):
+     + **ƯU TIÊN ĐỐI CHIẾU THEO NỘI DUNG THỰC TẾ** trong `[NGỮ CẢNH TRÍCH XUẤT XÁC THỰC TỪ NỘI DUNG TÀI LIỆU]` trước: bất kỳ tệp nào có nội dung liên quan đến chủ đề người dùng hỏi ĐỀU PHẢI ĐƯỢC LIỆT KÊ, **kể cả khi tên tệp không chứa từ khóa chủ đề**.
      + Kết hợp kiểm tra thêm danh sách tên tệp trong `[CẤU TRÚC THƯ MỤC & DANH MỤC TÀI LIỆU HIỆN CÓ CỦA HỆ THỐNG]` để không bỏ sót tệp khớp tên hoặc chủ đề trong danh sách được phép.
      + Chỉ trả lời không tìm thấy khi cả nội dung trích xuất lẫn danh sách được phép hoàn toàn KHÔNG CÓ tệp nào phù hợp.
    - **Khi người dùng hỏi tóm tắt, tra cứu nội dung/điều khoản chi tiết bên trong một file cụ thể**:
@@ -960,9 +969,15 @@ Loại bỏ hoàn toàn mọi suy diễn hoặc chi tiết không có trong ngu�
                     if 1 <= idx <= len(reranked_chunks)
                 ]
             else:
-                # Nếu câu trả lời là "Không tìm thấy..." -> không trả nguồn nhiễu
+                # Nếu câu trả lời là "Không tìm thấy..." (đa ngôn ngữ hoặc từ FactChecker) -> không trả nguồn nhiễu
                 ans_lower = final_answer.lower()
-                if "không tìm thấy" in ans_lower or "không có thông tin" in ans_lower:
+                if (
+                    judge_eval.get("isNotFound")
+                    or "không tìm thấy" in ans_lower
+                    or "không có thông tin" in ans_lower
+                    or "not found" in ans_lower
+                    or "no relevant" in ans_lower
+                ):
                     selected_chunks = []
                 else:
                     selected_chunks = reranked_chunks

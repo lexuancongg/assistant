@@ -30,12 +30,15 @@ import {
     Archive,
     Image as ImageIcon,
     Headphones,
+    Search,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { FileItemDto } from '@/services/files/fileManagementService';
 import ShareModal from '@/components/files/permissions/ShareModal';
+import OnlyOfficeEditorModal from '@/components/files/OnlyOfficeEditorModal';
+import { recordFileOpened } from '@/utils/fileOpenedTracker';
 import apiClient, { API_ROOT, normalizeUrl } from '@/utils/api/apiClientFixed';
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import UserAvatar from '@/components/common/UserAvatar';
@@ -44,7 +47,7 @@ import UserAvatar from '@/components/common/UserAvatar';
 function getFileTypeConfig(extOrType: string) {
     const ext = (extOrType || '').toLowerCase();
 
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
         return {
             icon: FileSpreadsheet,
             color: 'text-emerald-700 dark:text-emerald-400',
@@ -199,7 +202,8 @@ export default function StarredPage() {
     const [showInfoPanel, setShowInfoPanel] = useState(false);
     const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
 
-    // Filter pills
+    // Filter pills & search
+    const [searchQuery, setSearchQuery] = useState<string>('');
     const [filterType, setFilterType] = useState<string>('all');
     const [filterPeople, setFilterPeople] = useState<string>('all');
     const [filterModified, setFilterModified] = useState<string>('all');
@@ -210,13 +214,13 @@ export default function StarredPage() {
     const [showSortMenu, setShowSortMenu] = useState(false);
     const sortMenuRef = useRef<HTMLDivElement>(null);
 
-    // Sort states matching Google Drive (media_1791093681168.png)
-    const [sortBy, setSortBy] = useState<'name' | 'modified' | 'myModified' | 'opened'>('name');
+    // Sort states
+    const [sortBy, setSortBy] = useState<'name' | 'modified' | 'opened'>('name');
     const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
-    const [folderPosition, setFolderPosition] = useState<'top' | 'mixed'>('top');
 
-    // Context menu
+    // Context menu & ONLYOFFICE modal
     const [contextMenu, setContextMenu] = useState<{ x: number; y: number; file: FileItemDto } | null>(null);
+    const [onlyOfficeModalFile, setOnlyOfficeModalFile] = useState<any | null>(null);
     const contextMenuRef = useRef<HTMLDivElement>(null);
     const [openedFilesMap, setOpenedFilesMap] = useState<Record<string, number>>({});
     const [sharedFileIds, setSharedFileIds] = useState<string[]>([]);
@@ -414,12 +418,21 @@ export default function StarredPage() {
         // 1. Only files with starred status
         let result = files.filter((f) => starredSet.has(f.id.toString()));
 
+        // 1.5 Quick search by name or location
+        const q = searchQuery.trim().toLowerCase();
+        if (q) {
+            result = result.filter((f) => {
+                const hay = `${f.name} ${f.folderName || ''}`.toLowerCase();
+                return hay.includes(q);
+            });
+        }
+
         // 2. Filter by Type
         if (filterType !== 'all') {
             result = result.filter((f) => {
                 const ext = (f.fileType || f.name.split('.').pop() || '').toLowerCase();
                 if (filterType === 'docs' && ['docx', 'doc', 'txt', 'rtf'].includes(ext)) return true;
-                if (filterType === 'sheets' && ['xlsx', 'xls', 'csv'].includes(ext)) return true;
+                if (filterType === 'sheets' && ['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) return true;
                 if (filterType === 'slides' && ['pptx', 'ppt'].includes(ext)) return true;
                 if (filterType === 'pdf' && ext === 'pdf') return true;
                 if (filterType === 'images' && ['png', 'jpg', 'jpeg', 'webp', 'svg', 'gif'].includes(ext)) return true;
@@ -486,7 +499,7 @@ export default function StarredPage() {
         });
 
         return result;
-    }, [files, starredIds, sharedFileIds, openedFilesMap, currentUser, filterType, filterPeople, filterModified, filterSource, sortBy, sortDirection]);
+    }, [files, starredIds, sharedFileIds, openedFilesMap, currentUser, searchQuery, filterType, filterPeople, filterModified, filterSource, sortBy, sortDirection]);
 
     const handleFileClick = (fileId: number | string, e: React.MouseEvent) => {
         const idStr = fileId.toString();
@@ -499,8 +512,38 @@ export default function StarredPage() {
         }
     };
 
-    const handleFileDoubleClick = (file: FileItemDto) => {
-        router.push(`/files?fileId=${file.id}&fileName=${encodeURIComponent(file.name)}`);
+    const handleFileDoubleClick = async (file: FileItemDto) => {
+        recordFileOpened(file.id);
+        const ext = (file.fileType || file.name.split('.').pop() || '').toLowerCase().replace(/^\./, '');
+        if (['xlsx', 'xls', 'xlsm'].includes(ext)) {
+            setOnlyOfficeModalFile(file);
+            return;
+        }
+        try {
+            const previewData = await fileManagementService.getPreviewUrl(file.id);
+            const targetUrl = previewData?.url;
+            if (!targetUrl) {
+                router.push(`/files?fileId=${file.id}&fileName=${encodeURIComponent(file.name)}`);
+                return;
+            }
+            const isLocal = targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1') || targetUrl.startsWith('/');
+            const isImage = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+            if (!isLocal) {
+                if (isImage) {
+                    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                } else {
+                    window.open(`https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`, '_blank', 'noopener,noreferrer');
+                }
+                return;
+            }
+            if (['docx', 'doc', 'pptx', 'ppt', 'csv', 'odt', 'ods', 'odp'].includes(ext)) {
+                setOnlyOfficeModalFile(file);
+                return;
+            }
+            router.push(`/files?fileId=${file.id}&fileName=${encodeURIComponent(file.name)}`);
+        } catch {
+            router.push(`/files?fileId=${file.id}&fileName=${encodeURIComponent(file.name)}`);
+        }
     };
 
     const handleDownloadFile = async (file: FileItemDto) => {
@@ -602,30 +645,53 @@ export default function StarredPage() {
                     </div>
                 </div>
 
-                {/* 2. Filter Pills row matching Google Drive (Loại, Người, Lần sửa đổi gần đây nhất, Nguồn) */}
-                <div className="flex items-center gap-2 mt-2 select-none flex-wrap">
+                {/* 2. Filter Pills row matching Google Drive (Search, Loại, Người, Lần sửa đổi, Nguồn) */}
+                <div className="flex items-center gap-2 mt-2.5 select-none flex-wrap">
+                    {/* Quick Search */}
+                    <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#5f6368] dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Tìm tên tệp, vị trí..."
+                            className="h-[34px] pl-8 pr-7 w-52 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[13px] font-normal text-[#1f1f1f] dark:text-slate-200 placeholder:text-[#5f6368] focus:outline-none focus:border-[#0b57d0] focus:bg-white transition-colors"
+                            aria-label="Tìm kiếm tệp gắn dấu sao"
+                        />
+                        {searchQuery && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchQuery('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                                title="Xóa từ khóa"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
+                    </div>
+
                     {/* Filter: Loại */}
                     <div className="relative filter-pill-container">
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'type' ? null : 'type')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                                 filterType !== 'all'
-                                    ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
-                                    : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
+                                    ? 'bg-[#c2e7ff] border-[#001d35]/30 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-slate-200 hover:bg-[#F2F6FC]'
                             }`}
                         >
                             <span>
                                 {filterType === 'all'
                                     ? 'Loại'
                                     : filterType === 'docs'
-                                    ? 'Tài liệu'
+                                    ? 'Tài liệu Word'
                                     : filterType === 'sheets'
-                                    ? 'Bảng tính'
+                                    ? 'Bảng tính Excel'
                                     : filterType === 'slides'
-                                    ? 'Bản trình bày'
+                                    ? 'Bài trình chiếu'
                                     : filterType === 'pdf'
-                                    ? 'PDF'
+                                    ? 'Tài liệu PDF'
                                     : filterType === 'images'
                                     ? 'Hình ảnh'
                                     : filterType === 'videos'
@@ -634,19 +700,32 @@ export default function StarredPage() {
                                     ? 'Tệp nén'
                                     : 'Tất cả'}
                             </span>
-                            <ChevronDown className="w-3 h-3 text-gray-500" />
+                            {filterType !== 'all' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setFilterType('all');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc loại tệp"
+                                >
+                                    <X className="w-3 h-3 text-[#001d35] dark:text-[#c2e7ff]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                            )}
                         </button>
                         {openFilterDropdown === 'type' && (
-                            <div className="absolute left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                            <div className="absolute left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
-                                    { key: 'all', label: 'Tất cả loại' },
-                                    { key: 'docs', label: 'Tài liệu văn bản (Docs)' },
-                                    { key: 'sheets', label: 'Bảng tính (Sheets)' },
-                                    { key: 'slides', label: 'Bản trình bày (Slides)' },
-                                    { key: 'pdf', label: 'Tệp PDF' },
-                                    { key: 'images', label: 'Hình ảnh & Đồ họa' },
+                                    { key: 'all', label: 'Tất cả loại tệp' },
+                                    { key: 'docs', label: 'Tài liệu Word' },
+                                    { key: 'sheets', label: 'Bảng tính Excel' },
+                                    { key: 'slides', label: 'Bài trình chiếu' },
+                                    { key: 'pdf', label: 'Tài liệu PDF' },
+                                    { key: 'images', label: 'Hình ảnh' },
                                     { key: 'videos', label: 'Video' },
-                                    { key: 'archives', label: 'Tệp nén (Zip/Rar)' },
+                                    { key: 'archives', label: 'Tệp nén' },
                                 ].map((opt) => (
                                     <button
                                         key={opt.key}
@@ -656,7 +735,7 @@ export default function StarredPage() {
                                             setOpenFilterDropdown(null);
                                         }}
                                         className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                            filterType === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                            filterType === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
@@ -672,19 +751,32 @@ export default function StarredPage() {
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'people' ? null : 'people')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                                 filterPeople !== 'all'
-                                    ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
-                                    : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
+                                    ? 'bg-[#c2e7ff] border-[#001d35]/30 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-slate-200 hover:bg-[#F2F6FC]'
                             }`}
                         >
-                            <span>{filterPeople === 'all' ? 'Người' : filterPeople === 'me' ? 'Do tôi sở hữu' : 'Người khác sở hữu'}</span>
-                            <ChevronDown className="w-3 h-3 text-gray-500" />
+                            <span>{filterPeople === 'all' ? 'Người' : filterPeople === 'me' ? 'Do tôi sở hữu' : 'Không do tôi sở hữu'}</span>
+                            {filterPeople !== 'all' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setFilterPeople('all');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc người sở hữu"
+                                >
+                                    <X className="w-3 h-3 text-[#001d35] dark:text-[#c2e7ff]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                            )}
                         </button>
                         {openFilterDropdown === 'people' && (
-                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
-                                    { key: 'all', label: 'Bất kỳ ai' },
+                                    { key: 'all', label: 'Mọi người' },
                                     { key: 'me', label: 'Do tôi sở hữu' },
                                     { key: 'others', label: 'Không do tôi sở hữu' },
                                 ].map((opt) => (
@@ -696,7 +788,7 @@ export default function StarredPage() {
                                             setOpenFilterDropdown(null);
                                         }}
                                         className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                            filterPeople === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                            filterPeople === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
@@ -712,23 +804,42 @@ export default function StarredPage() {
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'modified' ? null : 'modified')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                                 filterModified !== 'all'
-                                    ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
-                                    : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
+                                    ? 'bg-[#c2e7ff] border-[#001d35]/30 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-slate-200 hover:bg-[#F2F6FC]'
                             }`}
                         >
-                            <span>Lần sửa đổi gần đây nhất</span>
-                            <ChevronDown className="w-3 h-3 text-gray-500" />
+                            <span>
+                                {filterModified === 'all' && 'Lần sửa đổi gần đây nhất'}
+                                {filterModified === 'today' && 'Hôm nay'}
+                                {filterModified === '7days' && '7 ngày qua'}
+                                {filterModified === '30days' && '30 ngày qua'}
+                                {filterModified === 'thisyear' && 'Năm nay'}
+                            </span>
+                            {filterModified !== 'all' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setFilterModified('all');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc thời gian"
+                                >
+                                    <X className="w-3 h-3 text-[#001d35] dark:text-[#c2e7ff]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                            )}
                         </button>
                         {openFilterDropdown === 'modified' && (
-                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Mọi lúc' },
                                     { key: 'today', label: 'Hôm nay' },
                                     { key: '7days', label: '7 ngày qua' },
                                     { key: '30days', label: '30 ngày qua' },
-                                    { key: 'thisyear', label: `Năm nay (${new Date().getFullYear()})` },
+                                    { key: 'thisyear', label: 'Năm nay' },
                                 ].map((opt) => (
                                     <button
                                         key={opt.key}
@@ -738,7 +849,7 @@ export default function StarredPage() {
                                             setOpenFilterDropdown(null);
                                         }}
                                         className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                            filterModified === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                            filterModified === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
@@ -754,17 +865,30 @@ export default function StarredPage() {
                         <button
                             type="button"
                             onClick={() => setOpenFilterDropdown(openFilterDropdown === 'source' ? null : 'source')}
-                            className={`flex items-center gap-1 px-3 py-1 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                                 filterSource !== 'all'
-                                    ? 'bg-[#c2e7ff] border-blue-400 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
-                                    : 'border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 hover:bg-gray-50'
+                                    ? 'bg-[#c2e7ff] border-[#001d35]/30 text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff]'
+                                    : 'border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-slate-200 hover:bg-[#F2F6FC]'
                             }`}
                         >
-                            <span>{filterSource === 'all' ? 'Nguồn' : filterSource === 'drive' ? 'Kho dữ liệu' : 'Được chia sẻ'}</span>
-                            <ChevronDown className="w-3 h-3 text-gray-500" />
+                            <span>{filterSource === 'all' ? 'Nguồn' : filterSource === 'drive' ? 'Kho dữ liệu' : 'Được chia sẻ với tôi'}</span>
+                            {filterSource !== 'all' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setFilterSource('all');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc nguồn"
+                                >
+                                    <X className="w-3 h-3 text-[#001d35] dark:text-[#c2e7ff]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                            )}
                         </button>
                         {openFilterDropdown === 'source' && (
-                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                            <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                 {[
                                     { key: 'all', label: 'Tất cả nguồn' },
                                     { key: 'drive', label: 'Kho dữ liệu' },
@@ -778,7 +902,7 @@ export default function StarredPage() {
                                             setOpenFilterDropdown(null);
                                         }}
                                         className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                            filterSource === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                            filterSource === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                         }`}
                                     >
                                         <span>{opt.label}</span>
@@ -788,6 +912,22 @@ export default function StarredPage() {
                             </div>
                         )}
                     </div>
+
+                    {(searchQuery.trim() !== '' || filterType !== 'all' || filterPeople !== 'all' || filterModified !== 'all' || filterSource !== 'all') && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSearchQuery('');
+                                setFilterType('all');
+                                setFilterPeople('all');
+                                setFilterModified('all');
+                                setFilterSource('all');
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-[13px] font-medium text-[#0b57d0] hover:bg-[#e8f0fe] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                            Xóa bộ lọc
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -814,7 +954,9 @@ export default function StarredPage() {
                         <div className="py-24 flex flex-col items-center justify-center text-center select-none">
                             <Star className="w-7 h-7 text-[#747775] dark:text-slate-400 stroke-[1.5] mb-2.5" />
                             <p className="text-[13px] font-normal text-[#444746] dark:text-slate-400">
-                                Không có tệp nào có gắn dấu sao
+                                {starredIds.length === 0
+                                    ? 'Không có tệp nào có gắn dấu sao'
+                                    : 'Không tìm thấy tệp nào phù hợp với bộ lọc'}
                             </p>
                         </div>
                     ) : viewMode === 'list' ? (
@@ -878,7 +1020,6 @@ export default function StarredPage() {
                                                         {[
                                                             { key: 'name', label: 'Tên' },
                                                             { key: 'modified', label: 'Ngày sửa đổi' },
-                                                            { key: 'myModified', label: 'Ngày tôi sửa đổi' },
                                                             { key: 'opened', label: 'Ngày tôi mở' },
                                                         ].map((item) => (
                                                             <button
@@ -886,6 +1027,7 @@ export default function StarredPage() {
                                                                 type="button"
                                                                 onClick={() => {
                                                                     setSortBy(item.key as any);
+                                                                    setSortDirection(item.key === 'name' ? 'asc' : 'desc');
                                                                     setShowSortMenu(false);
                                                                 }}
                                                                 className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
@@ -906,67 +1048,32 @@ export default function StarredPage() {
                                                         <button
                                                             type="button"
                                                             onClick={() => {
-                                                                setSortDirection('asc');
+                                                                setSortDirection(sortBy === 'name' ? 'asc' : 'desc');
                                                                 setShowSortMenu(false);
                                                             }}
                                                             className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                                                sortDirection === 'asc'
+                                                                (sortBy === 'name' ? sortDirection === 'asc' : sortDirection === 'desc')
                                                                     ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                     : 'text-gray-700 dark:text-slate-200'
                                                             }`}
                                                         >
-                                                            <span>A đến Z</span>
-                                                            {sortDirection === 'asc' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
+                                                            <span>{sortBy === 'name' ? 'A đến Z' : 'Mới nhất trước'}</span>
+                                                            {(sortBy === 'name' ? sortDirection === 'asc' : sortDirection === 'desc') && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                         </button>
                                                         <button
                                                             type="button"
                                                             onClick={() => {
-                                                                setSortDirection('desc');
+                                                                setSortDirection(sortBy === 'name' ? 'desc' : 'asc');
                                                                 setShowSortMenu(false);
                                                             }}
                                                             className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                                                sortDirection === 'desc'
+                                                                (sortBy === 'name' ? sortDirection === 'desc' : sortDirection === 'asc')
                                                                     ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
                                                                     : 'text-gray-700 dark:text-slate-200'
                                                             }`}
                                                         >
-                                                            <span>Z đến A</span>
-                                                            {sortDirection === 'desc' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
-                                                        </button>
-
-                                                        <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
-                                                        <div className="px-3.5 py-1.5 text-[10.5px] font-normal text-gray-400 dark:text-slate-500 uppercase tracking-wider">
-                                                            Thư mục
-                                                        </div>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setFolderPosition('top');
-                                                                setShowSortMenu(false);
-                                                            }}
-                                                            className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                                                folderPosition === 'top'
-                                                                    ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
-                                                                    : 'text-gray-700 dark:text-slate-200'
-                                                            }`}
-                                                        >
-                                                            <span>Trên cùng</span>
-                                                            {folderPosition === 'top' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setFolderPosition('mixed');
-                                                                setShowSortMenu(false);
-                                                            }}
-                                                            className={`w-full text-left px-3.5 py-1.5 font-normal hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center justify-between cursor-pointer ${
-                                                                folderPosition === 'mixed'
-                                                                    ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
-                                                                    : 'text-gray-700 dark:text-slate-200'
-                                                            }`}
-                                                        >
-                                                            <span>Kết hợp với tệp</span>
-                                                            {folderPosition === 'mixed' && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
+                                                            <span>{sortBy === 'name' ? 'Z đến A' : 'Cũ nhất trước'}</span>
+                                                            {(sortBy === 'name' ? sortDirection === 'desc' : sortDirection === 'asc') && <Check className="w-3.5 h-3.5 text-[#0b57d0]" />}
                                                         </button>
                                                     </div>
                                                 )}
@@ -1057,15 +1164,24 @@ export default function StarredPage() {
                                                     {formatFileSize(file.size)}
                                                 </td>
 
-                                                {/* 5. Vị trí Column */}
+                                                {/* 5. Vị trí Column (clickable) */}
                                                 <td className="py-2 px-3 text-[#444746] dark:text-slate-400 font-normal">
-                                                    <div
-                                                        className="flex items-center gap-1.5 truncate text-[11.5px]"
-                                                        title={location}
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            if (file.folderId) {
+                                                                router.push(`/files?folderId=${file.folderId}&folderName=${encodeURIComponent(location)}`);
+                                                            } else {
+                                                                router.push('/files');
+                                                            }
+                                                        }}
+                                                        className="flex items-center gap-1.5 truncate text-[11.5px] max-w-full hover:text-[#0b57d0] hover:underline cursor-pointer"
+                                                        title={`Mở thư mục "${location}"`}
                                                     >
                                                         <Folder className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400 fill-[#444746]/20 shrink-0" />
                                                         <span className="truncate">{location}</span>
-                                                    </div>
+                                                    </button>
                                                 </td>
 
                                                 {/* 6. Quick Action Column */}
@@ -1261,10 +1377,22 @@ export default function StarredPage() {
                             handleFileDoubleClick(contextMenu.file);
                             setContextMenu(null);
                         }}
-                        className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200"
+                        className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200 cursor-pointer"
                     >
                         <ExternalLink className="w-4 h-4 text-gray-500" />
                         <span>Mở tài liệu</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => {
+                            router.push(`/files?fileId=${contextMenu.file.id}&fileName=${encodeURIComponent(contextMenu.file.name)}`);
+                            setContextMenu(null);
+                        }}
+                        className="w-full text-left px-3.5 py-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 transition flex items-center gap-2.5 text-gray-700 dark:text-slate-200 cursor-pointer"
+                    >
+                        <Folder className="w-4 h-4 text-gray-500" />
+                        <span>Xem trong Kho dữ liệu</span>
                     </button>
 
                     <button
@@ -1373,6 +1501,14 @@ export default function StarredPage() {
                         </>
                     )}
                 </div>
+            )}
+
+            {onlyOfficeModalFile && (
+                <OnlyOfficeEditorModal
+                    isOpen={!!onlyOfficeModalFile}
+                    onClose={() => setOnlyOfficeModalFile(null)}
+                    file={onlyOfficeModalFile}
+                />
             )}
 
             {shareTarget.isOpen && (

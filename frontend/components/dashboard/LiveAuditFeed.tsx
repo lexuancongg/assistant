@@ -7,7 +7,6 @@ import {
     Sparkles, 
     Lock, 
     ShieldAlert, 
-    RefreshCw, 
     ArrowRight, 
     Clock, 
     ArrowUpRight,
@@ -18,11 +17,9 @@ import { ActivityFeedDto } from '@/services/dashboard/dashboardService';
 
 interface LiveAuditFeedProps {
     activities?: ActivityFeedDto[];
-    onRefresh?: () => void;
-    isRefreshing?: boolean;
 }
 
-export default function LiveAuditFeed({ activities, onRefresh, isRefreshing }: LiveAuditFeedProps) {
+export default function LiveAuditFeed({ activities }: LiveAuditFeedProps) {
     const list = activities && activities.length > 0 ? activities : [];
 
     return (
@@ -33,18 +30,6 @@ export default function LiveAuditFeed({ activities, onRefresh, isRefreshing }: L
                     <h3 className="text-[15px] font-normal text-[#1F1F1F] dark:text-[#E3E3E3]">
                         Hoạt động gần đây
                     </h3>
-
-                    {onRefresh && (
-                        <button
-                            type="button"
-                            onClick={onRefresh}
-                            disabled={isRefreshing}
-                            className="p-1.5 rounded-full text-[#444746] hover:bg-[#F0F4F9] dark:text-[#C4C7C5] dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                            title="Làm mới"
-                        >
-                            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-[#0B57D0]' : ''}`} />
-                        </button>
-                    )}
                 </div>
 
                 {/* Activities List */}

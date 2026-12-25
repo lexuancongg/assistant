@@ -21,6 +21,9 @@ public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> 
     @Query("SELECT AVG(m.latencyMs) FROM ChatMessage m WHERE m.role = com.xuancong.student_management.entity.enums.ChatRole.ASSISTANT AND m.latencyMs IS NOT NULL")
     Double findAverageLatency();
 
+    @Query("SELECT AVG(m.groundednessScore) FROM ChatMessage m WHERE m.role = com.xuancong.student_management.entity.enums.ChatRole.ASSISTANT AND m.groundednessScore IS NOT NULL")
+    Double findAverageGroundednessScore();
+
     List<ChatMessage> findByCreatedAtAfterOrderByCreatedAtAsc(Instant after);
 }
 

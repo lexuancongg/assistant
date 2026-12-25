@@ -15,6 +15,7 @@ export default function UsersPage() {
     usePageBreadcrumb(['Bảo mật & Quản trị', 'Quản lý nhân viên']);
     const router = useRouter();
     const [authorized, setAuthorized] = useState<boolean | null>(null);
+    const [currentUserEmail, setCurrentUserEmail] = useState<string>('');
     const [users, setUsers] = useState<UserDto[]>([]);
     const [query, setQuery] = useState('');
     const [roleFilter, setRoleFilter] = useState<'ALL' | 'ADMIN' | 'MANAGER' | 'USER' | 'LOCKED'>('ALL');
@@ -54,6 +55,7 @@ export default function UsersPage() {
                 router.replace('/home');
                 return;
             }
+            setCurrentUserEmail(String(parsed?.email || '').trim().toLowerCase());
             setAuthorized(true);
         } catch {
             setAuthorized(false);
@@ -99,7 +101,7 @@ export default function UsersPage() {
             window.removeEventListener('scroll', handleScroll, true);
             document.removeEventListener('keydown', handleKeyDown);
         };
-    }, [showCreateModal, isCreating]);
+    }, [showCreateModal, isCreating, editUser, isSavingEdit, resetPwUser, isResettingPw]);
 
     const loadUsers = useCallback(async (silent = false) => {
         const seq = ++loadSeqRef.current;
@@ -158,7 +160,8 @@ export default function UsersPage() {
             if (!q) return true;
             return (
                 (u.name || '').toLowerCase().includes(q) ||
-                (u.email || '').toLowerCase().includes(q)
+                (u.email || '').toLowerCase().includes(q) ||
+                (u.departmentName || '').toLowerCase().includes(q)
             );
         });
     }, [users, query, roleFilter]);
@@ -251,9 +254,13 @@ export default function UsersPage() {
         }
     };
 
-    const handleToggleStatus = async (id: string | number, currentStatus: string) => {
+    const handleToggleStatus = async (id: string | number, currentStatus: string, targetEmail?: string) => {
         if (togglingId !== null) return;
         const nextStatus = currentStatus?.toUpperCase() === 'ACTIVE' ? 'LOCKED' : 'ACTIVE';
+        if (nextStatus === 'LOCKED' && currentUserEmail && targetEmail && targetEmail.trim().toLowerCase() === currentUserEmail) {
+            toast.error('Bạn không thể tự khóa tài khoản đang đăng nhập');
+            return;
+        }
         setTogglingId(id);
         try {
             const updated = await userService.updateStatus(id, nextStatus);
@@ -274,8 +281,8 @@ export default function UsersPage() {
         } else {
             const rect = e.currentTarget.getBoundingClientRect();
             setMenuCoords({
-                top: rect.bottom + 4,
-                left: Math.max(10, rect.right - 176),
+                top: Math.min(rect.bottom + 4, window.innerHeight - 150),
+                left: Math.max(10, rect.right - 208),
             });
             setOpenMenuId(userId);
         }
@@ -374,12 +381,12 @@ export default function UsersPage() {
                         <table className="w-full text-left border-collapse table-fixed">
                             <thead>
                                 <tr className="border-b border-[#E0E0E0] dark:border-neutral-800 text-[13px] font-normal text-[#444746] dark:text-neutral-400 h-11 select-none">
-                                    <th className="py-2 px-3 font-normal w-[32%]">Họ và tên</th>
-                                    <th className="py-2 px-3 font-normal w-[32%]">Email</th>
-                                    <th className="py-2 px-3 font-normal w-[14%]">Phòng ban</th>
-                                    <th className="py-2 px-3 font-normal w-[14%]">Vai trò</th>
-                                    <th className="py-2 px-3 font-normal w-[12%]">Trạng thái</th>
-                                    <th className="py-2 px-3 font-normal w-24 whitespace-nowrap text-center">Thao tác</th>
+                                    <th className="py-2 px-3 font-normal w-[27%]">Họ và tên</th>
+                                    <th className="py-2 px-3 font-normal w-[27%]">Email</th>
+                                    <th className="py-2 px-3 font-normal w-[16%]">Phòng ban</th>
+                                    <th className="py-2 px-3 font-normal w-[12%]">Vai trò</th>
+                                    <th className="py-2 px-3 font-normal w-[11%]">Trạng thái</th>
+                                    <th className="py-2 px-3 font-normal w-[7%] whitespace-nowrap text-center">Thao tác</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[#F0F0F0] dark:divide-neutral-800/60">
@@ -554,7 +561,7 @@ export default function UsersPage() {
                             const target = activeMenuUser;
                             setOpenMenuId(null);
                             setMenuCoords(null);
-                            handleToggleStatus(target.id, target.status);
+                            handleToggleStatus(target.id, target.status, target.email);
                         }}
                         className="w-full flex items-center justify-between px-3.5 py-1.5 text-left font-normal hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer transition disabled:opacity-50"
                     >

@@ -452,21 +452,44 @@ function DriveAiContent() {
         }
         lastOverviewKeyRef.current = sourceKey;
 
+        // Cache overview theo nguồn trong sessionStorage (10 phút) để mở lại /ai tức thì và tiết kiệm quota Gemini
+        const overviewCacheKey = `ai_overview_cache_v1_${sourceKey}`;
+        try {
+            const rawCached = typeof window !== 'undefined' ? sessionStorage.getItem(overviewCacheKey) : null;
+            if (rawCached) {
+                const parsed = JSON.parse(rawCached);
+                if (parsed && parsed.summary && Date.now() - (parsed.ts || 0) < 10 * 60 * 1000) {
+                    setOverviewSummary(parsed.summary);
+                    if (Array.isArray(parsed.suggestedQuestions) && parsed.suggestedQuestions.length > 0) {
+                        setSuggestedPrompts(parsed.suggestedQuestions);
+                    }
+                    setIsLoadingOverview(false);
+                    return;
+                }
+            }
+        } catch {}
+
         const fetchAiOverview = async () => {
             setIsLoadingOverview(true);
             try {
                 const res = await chatService.getOverview(req);
                 if (!isCurrent) return;
-                setOverviewSummary(res.summary);
-                setSuggestedPrompts(
+                const finalPrompts =
                     res.suggestedQuestions && res.suggestedQuestions.length > 0
                         ? res.suggestedQuestions
                         : [
                               `Tóm tắt những điểm trọng tâm nhất trong ${req.sourceName}.`,
                               `Liệt kê các số liệu hoặc quyết định quan trọng được ghi nhận.`,
                               `Đưa ra các câu hỏi thường gặp liên quan đến tài liệu này.`,
-                          ]
-                );
+                          ];
+                setOverviewSummary(res.summary);
+                setSuggestedPrompts(finalPrompts);
+                try {
+                    sessionStorage.setItem(
+                        overviewCacheKey,
+                        JSON.stringify({ summary: res.summary, suggestedQuestions: finalPrompts, ts: Date.now() })
+                    );
+                } catch {}
             } catch (err) {
                 console.warn('Failed to fetch real AI overview:', err);
                 if (!isCurrent) return;
@@ -490,23 +513,57 @@ function DriveAiContent() {
         };
     }, [sources]);
 
-    // Auto-scroll chat
+    // Auto-scroll chat (bao gồm cả khi chữ đang chạy hiệu ứng streaming)
     useEffect(() => {
-        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, [messages, isGenerating]);
+        chatEndRef.current?.scrollIntoView({ behavior: streamingMsgIdx !== null ? 'auto' : 'smooth' });
+    }, [messages, isGenerating, streamingText, streamingMsgIdx]);
 
-    // Toggle source checked status (match by both type & id to prevent file/folder id collisions)
-    const handleToggleSource = (type: SourceItem['type'], id: string | number) => {
-        setSources((prev) =>
-            prev.map((s) => (s.type === type && s.id.toString() === id.toString() ? { ...s, checked: !s.checked } : s))
-        );
+    // Helper: cô lập key localStorage lịch sử chat theo từng tài khoản đang đăng nhập
+    const getUserChatStorageKey = () => {
+        try {
+            const rawUser = typeof window !== 'undefined' ? (localStorage.getItem('user') || sessionStorage.getItem('user')) : null;
+            if (rawUser) {
+                const u = JSON.parse(rawUser);
+                const uid = u?.id || u?.email;
+                if (uid) return `gemini_drive_chat_sessions_v2_${uid}`;
+            }
+        } catch {}
+        return 'gemini_drive_chat_sessions_v2';
     };
 
-    // Add suggested file to active sources
+    // Toggle source checked status: tách bạch "Toàn bộ Drive" với tệp/thư mục cụ thể
+    const handleToggleSource = (type: SourceItem['type'], id: string | number) => {
+        setSources((prev) => {
+            const target = prev.find((s) => s.type === type && s.id.toString() === id.toString());
+            if (!target) return prev;
+            const nextChecked = !target.checked;
+            const isDriveTarget = type === 'drive' || id.toString() === 'all';
+            return prev.map((s) => {
+                const isSame = s.type === type && s.id.toString() === id.toString();
+                if (isSame) return { ...s, checked: nextChecked };
+                if (nextChecked && isDriveTarget) {
+                    return { ...s, checked: false };
+                }
+                if (nextChecked && !isDriveTarget && (s.type === 'drive' || s.id.toString() === 'all')) {
+                    return { ...s, checked: false };
+                }
+                return s;
+            });
+        });
+    };
+
+    // Add suggested file to active sources (tự bỏ tích "Toàn bộ Drive" để hỏi đúng tệp vừa chọn)
     const handleAddSuggestedSource = (file: FileItemDto) => {
         const fileIdStr = file.id.toString();
         if (sources.some((s) => s.type === 'file' && s.id.toString() === fileIdStr)) {
-            toast('Nguồn này đã có trong danh sách của bạn');
+            setSources((prev) =>
+                prev.map((s) => {
+                    if (s.type === 'file' && s.id.toString() === fileIdStr) return { ...s, checked: true };
+                    if (s.type === 'drive' || s.id.toString() === 'all') return { ...s, checked: false };
+                    return s;
+                })
+            );
+            toast(`Đã chọn phạm vi hỏi: "${file.name}"`);
             return;
         }
 
@@ -519,7 +576,10 @@ function DriveAiContent() {
             folderId: file.folderId,
         };
 
-        setSources((prev) => [...prev, newSource]);
+        setSources((prev) => [
+            ...prev.map((s) => (s.type === 'drive' || s.id.toString() === 'all' ? { ...s, checked: false } : s)),
+            newSource,
+        ]);
         toast.success(`Đã thêm "${file.name}" vào nguồn`);
     };
 
@@ -565,7 +625,7 @@ function DriveAiContent() {
             }
 
             try {
-                localStorage.setItem('gemini_drive_chat_sessions_v2', JSON.stringify(nextSessions));
+                localStorage.setItem(getUserChatStorageKey(), JSON.stringify(nextSessions));
             } catch (err) {
                 console.warn('Failed to save chat sessions to localStorage:', err);
             }
@@ -575,6 +635,7 @@ function DriveAiContent() {
 
     // Start a new chat session
     const handleStartNewChat = () => {
+        stopStreaming();
         const newId = `session_${Date.now()}`;
         askRequestSeqRef.current += 1;
         setIsGenerating(false);
@@ -587,6 +648,7 @@ function DriveAiContent() {
 
     // Load an existing session from history (with race condition guard)
     const handleSelectHistorySession = async (session: ChatHistorySession) => {
+        stopStreaming();
         const seq = ++selectRequestSeqRef.current;
         setSessionId(session.id);
         syncSessionUrlAndStorage(session.id);
@@ -635,16 +697,16 @@ function DriveAiContent() {
         setChatSessions((prev) => {
             const filtered = prev.filter((s) => s.id !== id);
             try {
-                localStorage.setItem('gemini_drive_chat_sessions_v2', JSON.stringify(filtered));
+                localStorage.setItem(getUserChatStorageKey(), JSON.stringify(filtered));
             } catch (err) {
                 console.warn(err);
             }
             return filtered;
         });
         if (sessionId.toString() === id) {
+            stopStreaming();
             setSessionId(`session_${Date.now()}`);
             setMessages([]);
-            syncSessionUrlAndStorage(null);
             syncSessionUrlAndStorage(null);
         }
         toast.success('Đã xóa phiên khỏi nhật ký');
@@ -653,13 +715,14 @@ function DriveAiContent() {
     // Clear all history
     const handleClearAllHistory = async () => {
         if (typeof window !== 'undefined' && window.confirm('Bạn có chắc chắn muốn xóa toàn bộ nhật ký hỏi đáp?')) {
+            stopStreaming();
             const backendIds = chatSessions.map((s) => s.id).filter((id) => /^\d+$/.test(id));
             if (backendIds.length > 0) {
                 await Promise.allSettled(backendIds.map((id) => chatService.deleteSession(id)));
             }
             setChatSessions([]);
             try {
-                localStorage.removeItem('gemini_drive_chat_sessions_v2');
+                localStorage.removeItem(getUserChatStorageKey());
             } catch (e) {
                 console.warn(e);
             }
@@ -921,7 +984,17 @@ function DriveAiContent() {
                                                 ) : s.type === 'folder' ? (
                                                     <Folder className="w-4 h-4 text-blue-600 fill-blue-500/20 shrink-0" />
                                                 ) : (
-                                                    <FileText className="w-4 h-4 text-red-500 shrink-0" />
+                                                    (() => {
+                                                        const ext = (s.fileType || s.name.split('.').pop() || '').toLowerCase();
+                                                        const colorCls = ['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)
+                                                            ? 'text-emerald-600'
+                                                            : ['docx', 'doc'].includes(ext)
+                                                              ? 'text-blue-600'
+                                                              : ext === 'pdf'
+                                                                ? 'text-red-500'
+                                                                : 'text-slate-500';
+                                                        return <FileText className={`w-4 h-4 ${colorCls} shrink-0`} />;
+                                                    })()
                                                 )}
                                                 <span className="truncate">{s.name}</span>
                                             </div>
@@ -1619,9 +1692,9 @@ function DriveAiContent() {
                                             if (!hasDrive) {
                                                 setSources((prev) => [
                                                     { id: 'all', name: 'Toàn bộ Drive', type: 'drive', checked: true },
-                                                    ...prev,
+                                                    ...prev.map((s) => ({ ...s, checked: false })),
                                                 ]);
-                                                toast.success('Đã thêm "Toàn bộ Drive" vào nguồn');
+                                                toast.success('Đã chuyển phạm vi sang "Toàn bộ Drive"');
                                             }
                                         }}
                                         className={`flex items-center justify-between p-2 rounded-xl text-xs border transition cursor-pointer ${
@@ -1657,7 +1730,9 @@ function DriveAiContent() {
                                         onClick={() => {
                                             if (!isAdded) {
                                                 setSources((prev) => [
-                                                    ...prev,
+                                                    ...prev.map((s) =>
+                                                        s.type === 'drive' || s.id.toString() === 'all' ? { ...s, checked: false } : s
+                                                    ),
                                                     {
                                                         id: folder.id,
                                                         name: folder.name,

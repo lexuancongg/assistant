@@ -96,7 +96,7 @@ import apiClient, { API_ROOT, normalizeUrl } from '@/utils/api/apiClientFixed';
 function getFileTypeConfig(extOrType: string) {
     const ext = (extOrType || '').toLowerCase().replace(/^\./, '');
 
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
         return {
             icon: FileSpreadsheet,
             color: 'text-emerald-700 dark:text-emerald-400',
@@ -421,6 +421,13 @@ function FilesContent() {
             const ext = (previewData?.fileType || file.fileType || file.name.split('.').pop() || '').toLowerCase();
             const isLocal = targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1') || targetUrl.startsWith('/');
             const isImage = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+            const isExcelSpreadsheet = ['xlsx', 'xls', 'xlsm'].includes(ext);
+
+            // Google Docs Viewer thường lỗi "Could not preview" với file Excel S3 -> mở trực tiếp bằng ONLYOFFICE Editor
+            if (isExcelSpreadsheet) {
+                setOnlyOfficeModalFile(file);
+                return;
+            }
 
             // Nếu có URL S3 / Public HTTPS -> mở thẳng qua Google Docs Viewer
             if (!isLocal) {
@@ -474,8 +481,8 @@ function FilesContent() {
                 return;
             }
 
-            // Fallback cho Office lưu cục bộ (.docx, .xlsx, .pptx) -> mở ngay bằng ONLYOFFICE Editor
-            const isOnlyOfficeSupported = ['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'csv', 'odt', 'ods', 'odp'].includes(ext);
+            // Fallback cho Office lưu cục bộ (.docx, .xlsx, .xlsm, .pptx) -> mở ngay bằng ONLYOFFICE Editor
+            const isOnlyOfficeSupported = ['docx', 'doc', 'xlsx', 'xls', 'xlsm', 'pptx', 'ppt', 'csv', 'odt', 'ods', 'odp'].includes(ext);
             if (isOnlyOfficeSupported) {
                 toast('Tệp lưu cục bộ — đang mở bằng ONLYOFFICE Editor.', { id: `preview-local-${file.id}` });
                 setOnlyOfficeModalFile(file);
@@ -747,6 +754,8 @@ function FilesContent() {
     }, []);
 
     const navigateToFolder = (folderId: string | number, folderName: string) => {
+        setSelectedFileIds([]);
+        setActiveDetailFile(null);
         if (folderId === 'all') {
             setSelectedFolder('all');
             setSelectedFolderName('Kho dữ liệu');
@@ -757,6 +766,11 @@ function FilesContent() {
             router.push(`/files?folderId=${folderId}&folderName=${encodeURIComponent(folderName)}`);
         }
     };
+
+    // Tự động xóa vùng chọn tệp khi chuyển sang thư mục khác (tránh thao tác nhầm tệp ở thư mục cũ)
+    useEffect(() => {
+        setSelectedFileIds([]);
+    }, [selectedFolder]);
 
     const handleDeleteFolder = (folderId: string | number, folderName: string) => {
         setDeleteModal({
@@ -1110,35 +1124,48 @@ function FilesContent() {
         return map;
     }, [folderTree]);
 
+    const isCurrentUserOwner = (f: FileItemDto) => Boolean(
+        (currentUser?.email && f.uploadedByEmail && currentUser.email.toLowerCase() === f.uploadedByEmail.toLowerCase()) ||
+        (currentUser?.name && (
+            (f.owner && currentUser.name.toLowerCase().includes(f.owner.toLowerCase())) ||
+            (f.uploadedByName && currentUser.name.toLowerCase().includes(f.uploadedByName.toLowerCase())) ||
+            (f.owner && f.owner.toLowerCase().includes(currentUser.name.toLowerCase())) ||
+            (f.uploadedByName && f.uploadedByName.toLowerCase().includes(currentUser.name.toLowerCase()))
+        )) ||
+        f.owner === 'tôi' ||
+        f.owner === 'me'
+    );
+
     const filesInFolder = useMemo(() => {
+        const isSearching = Boolean(searchTerm.trim());
+        const isShowingShared = filterPeople === 'not_me' || filterSource === 'shared';
+
         if (selectedFolder === 'all' || !activeFolderIds) {
-            // Theo chuẩn Google Drive: Thư mục gốc "Kho dữ liệu" chỉ chứa file do chính người dùng sở hữu
-            // hoặc file nằm trong thư mục thuộc Drive của người dùng. File người khác chia sẻ sẽ nằm ở "Được chia sẻ với tôi".
             return files.filter((f) => {
-                if (f.folderId) return true;
-                const isOwner = Boolean(
-                    (currentUser?.email && f.uploadedByEmail && currentUser.email.toLowerCase() === f.uploadedByEmail.toLowerCase()) ||
-                    (currentUser?.name && (
-                        (f.owner && currentUser.name.toLowerCase().includes(f.owner.toLowerCase())) ||
-                        (f.uploadedByName && currentUser.name.toLowerCase().includes(f.uploadedByName.toLowerCase())) ||
-                        (f.owner && f.owner.toLowerCase().includes(currentUser.name.toLowerCase())) ||
-                        (f.uploadedByName && f.uploadedByName.toLowerCase().includes(currentUser.name.toLowerCase()))
-                    )) ||
-                    f.owner === 'tôi' ||
-                    f.owner === 'me'
-                );
-                return isOwner;
+                // Khi đang tìm kiếm hoặc lọc theo tệp được chia sẻ / người khác: duyệt xuyên suốt mọi thư mục
+                if (isSearching || isShowingShared) return true;
+                // Khi duyệt ở thư mục gốc "Kho dữ liệu": CHỈ hiện các tệp nằm trực tiếp ở gốc (chưa nằm trong thư mục con nào)
+                // để khi di chuyển tệp vào thư mục thì tệp biến mất khỏi vị trí cũ đúng chuẩn.
+                if (f.folderId) return false;
+                return isCurrentUserOwner(f);
             });
         }
-        return files.filter((f) => f.folderId && activeFolderIds.includes(f.folderId.toString()));
-    }, [files, selectedFolder, activeFolderIds, currentUser]);
+
+        // Khi đang ở trong 1 thư mục cụ thể:
+        // - Nếu đang tìm kiếm: tìm cả trong thư mục con (activeFolderIds)
+        // - Nếu duyệt bình thường: CHỈ hiện các tệp nằm trực tiếp trong đúng thư mục hiện tại
+        if (isSearching) {
+            return files.filter((f) => f.folderId && activeFolderIds.includes(f.folderId.toString()));
+        }
+        return files.filter((f) => f.folderId && f.folderId.toString() === selectedFolder.toString());
+    }, [files, selectedFolder, activeFolderIds, currentUser, searchTerm, filterPeople, filterSource]);
 
     const chipCounts = useMemo(() => {
         return {
             all: filesInFolder.length,
             pdf: filesInFolder.filter((f) => f.fileType?.toLowerCase() === 'pdf').length,
             docx: filesInFolder.filter((f) => ['docx', 'doc'].includes(f.fileType?.toLowerCase())).length,
-            xlsx: filesInFolder.filter((f) => ['xlsx', 'xls', 'csv'].includes(f.fileType?.toLowerCase())).length,
+            xlsx: filesInFolder.filter((f) => ['xlsx', 'xls', 'xlsm', 'csv'].includes(f.fileType?.toLowerCase())).length,
             indexed: filesInFolder.filter((f) => f.aiIndexed).length,
             pending: filesInFolder.filter((f) => !f.aiIndexed).length,
         };
@@ -1159,9 +1186,11 @@ function FilesContent() {
     const filteredFiles = useMemo(() => {
         const parseDate = (d?: string) => {
             if (!d) return 0;
-            const ddmmyyyyMatch = d.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+            const ddmmyyyyMatch = d.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
             if (ddmmyyyyMatch) {
-                return new Date(parseInt(ddmmyyyyMatch[3], 10), parseInt(ddmmyyyyMatch[2], 10) - 1, parseInt(ddmmyyyyMatch[1], 10)).getTime();
+                const h = ddmmyyyyMatch[4] ? parseInt(ddmmyyyyMatch[4], 10) : 0;
+                const min = ddmmyyyyMatch[5] ? parseInt(ddmmyyyyMatch[5], 10) : 0;
+                return new Date(parseInt(ddmmyyyyMatch[3], 10), parseInt(ddmmyyyyMatch[2], 10) - 1, parseInt(ddmmyyyyMatch[1], 10), h, min).getTime();
             }
             const vnMatch = d.match(/^(\d{1,2})\s*thg\s*(\d{1,2})(?:,\s*(\d{4}))?/i);
             if (vnMatch) {
@@ -1195,6 +1224,10 @@ function FilesContent() {
             return val * (mult[unit] || 1);
         };
 
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
+        const startOfTodayMs = startOfToday.getTime();
+
         let result = filesInFolder.filter((file) => {
             const term = searchTerm.trim().toLowerCase();
             const matchesSearch =
@@ -1212,7 +1245,7 @@ function FilesContent() {
             } else if (filterType === 'document') {
                 matchesType = ['docx', 'doc', 'rtf', 'odt'].includes(ext);
             } else if (filterType === 'spreadsheet') {
-                matchesType = ['xlsx', 'xls', 'csv'].includes(ext);
+                matchesType = ['xlsx', 'xls', 'xlsm', 'csv'].includes(ext);
             } else if (filterType === 'presentation') {
                 matchesType = ['pptx', 'ppt'].includes(ext);
             } else if (filterType === 'photo') {
@@ -1223,13 +1256,7 @@ function FilesContent() {
 
             // 2. People filter
             let matchesPeople = true;
-            const isOwner = Boolean(
-                (currentUser?.email && file.uploadedByEmail?.toLowerCase() === currentUser.email.toLowerCase()) ||
-                (currentUser?.name && (
-                    file.owner?.toLowerCase() === currentUser.name.toLowerCase() ||
-                    file.uploadedByName?.toLowerCase() === currentUser.name.toLowerCase()
-                ))
-            );
+            const isOwner = isCurrentUserOwner(file);
             if (filterPeople === 'me') {
                 matchesPeople = isOwner;
             } else if (filterPeople === 'not_me') {
@@ -1240,11 +1267,13 @@ function FilesContent() {
             let matchesModified = true;
             if (filterModified !== 'all') {
                 const fileTime = parseDate(file.updatedAt);
-                if (fileTime > 0) {
+                if (fileTime <= 0) {
+                    matchesModified = false;
+                } else {
                     const now = Date.now();
                     const diffMs = now - fileTime;
                     if (filterModified === 'today') {
-                        matchesModified = diffMs <= 24 * 60 * 60 * 1000;
+                        matchesModified = fileTime >= startOfTodayMs;
                     } else if (filterModified === '7days') {
                         matchesModified = diffMs <= 7 * 24 * 60 * 60 * 1000;
                     } else if (filterModified === '30days') {
@@ -1380,10 +1409,18 @@ function FilesContent() {
                 setDeleteModal(null);
                 await loadData(true);
             } else if (deleteModal.type === 'files' && deleteModal.targetIds) {
-                for (const id of deleteModal.targetIds) {
-                    await fileManagementService.softDelete(id);
+                const results = await Promise.allSettled(
+                    deleteModal.targetIds.map((id) => fileManagementService.softDelete(id))
+                );
+                const okCount = results.filter((r) => r.status === 'fulfilled').length;
+                const failCount = results.length - okCount;
+                if (okCount > 0 && failCount === 0) {
+                    toast.success(`Đã chuyển ${okCount} tài liệu vào thùng rác!`);
+                } else if (okCount > 0 && failCount > 0) {
+                    toast.error(`Đã xóa ${okCount} tệp, ${failCount} tệp không thể xóa (thiếu quyền).`);
+                } else {
+                    toast.error('Không thể xóa các tài liệu đã chọn (thiếu quyền hoặc lỗi máy chủ).');
                 }
-                toast.success(`Đã chuyển ${deleteModal.targetIds.length} tài liệu vào thùng rác!`);
                 setSelectedFileIds([]);
                 setActiveDetailFile(null);
                 setDeleteModal(null);
@@ -1428,7 +1465,14 @@ function FilesContent() {
     ) => {
         const rawList = Array.isArray(fileIds) ? fileIds : [fileIds];
         const ids = rawList.map((x) => x.toString());
-        const validFileIds = ids.filter((id) => id && id.trim() !== '');
+        const targetFolderKey = targetFolderId != null ? String(targetFolderId) : '';
+        const validFileIds = ids.filter((id) => {
+            if (!id || id.trim() === '') return false;
+            const fileObj = files.find((f) => f.id.toString() === id);
+            const currentFolderKey = fileObj?.folderId != null ? String(fileObj.folderId) : '';
+            // Bỏ qua nếu tệp đã nằm sẵn trong đúng thư mục đích (tránh gọi API & toast thừa)
+            return currentFolderKey !== targetFolderKey;
+        });
         if (validFileIds.length === 0) return;
 
         const count = validFileIds.length;
@@ -1477,15 +1521,32 @@ function FilesContent() {
     };
 
     const handleBatchReindex = async () => {
-                const count = selectedFileIds.length > 0 ? selectedFileIds.length : filteredFiles.length;
-                const tId = toast.loading(`Đang gửi yêu cầu Batch Re-Index (${count} tài liệu)...`);
-        setTimeout(async () => {
-                        toast.success(`Batch Re-Index thành công! ${count} tài liệu đã sẵn sàng cho RAG Semantic Search.`, {
-                id: tId,
-            });
+        const targetIds = selectedFileIds.length > 0
+            ? selectedFileIds
+            : filteredFiles.map((f) => f.id.toString());
+        if (targetIds.length === 0) {
+            toast.error('Không có tài liệu nào để bóc tách & đồng bộ AI');
+            return;
+        }
+        const tId = toast.loading(`Đang bóc tách & đồng bộ AI cho ${targetIds.length} tài liệu...`);
+        try {
+            const results = await Promise.allSettled(
+                targetIds.map((id) => fileManagementService.extractFileData(id, true))
+            );
+            const okCount = results.filter((r) => r.status === 'fulfilled').length;
+            const failCount = results.length - okCount;
+            if (okCount > 0 && failCount === 0) {
+                toast.success(`Đã bóc tách & đồng bộ AI thành công cho ${okCount} tài liệu.`, { id: tId });
+            } else if (okCount > 0 && failCount > 0) {
+                toast.error(`Đồng bộ xong ${okCount} tài liệu, ${failCount} tài liệu gặp lỗi.`, { id: tId });
+            } else {
+                toast.error('Không thể đồng bộ AI cho các tài liệu đã chọn.', { id: tId });
+            }
             setSelectedFileIds([]);
             await loadData(true);
-        }, 1200);
+        } catch (err: any) {
+            toast.error(err?.message || 'Lỗi khi đồng bộ AI hàng loạt', { id: tId });
+        }
     };
 
     const handleRenameFolder = async (newName: string) => {
@@ -1737,7 +1798,7 @@ function FilesContent() {
                                             className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-normal text-[#1F1F1F] dark:text-slate-200 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                                         >
                                             <Sparkles className="w-4 h-4 text-[#444746] dark:text-slate-400 shrink-0" strokeWidth={1.75} />
-                                            <span>Batch Re-Index AI</span>
+                                            <span>Bóc tách & đồng bộ AI</span>
                                         </button>
                                     </div>
                                 </div>
@@ -1832,11 +1893,11 @@ function FilesContent() {
                                 >
                                     <span>
                                         {filterType === 'all' && 'Loại'}
-                                        {filterType === 'document' && 'Word (.docx)'}
-                                        {filterType === 'spreadsheet' && 'Excel (.xlsx)'}
-                                        {filterType === 'presentation' && 'PowerPoint (.pptx)'}
+                                        {filterType === 'document' && 'Tài liệu Word'}
+                                        {filterType === 'spreadsheet' && 'Bảng tính Excel'}
+                                        {filterType === 'presentation' && 'Bài trình chiếu'}
                                         {filterType === 'photo' && 'Hình ảnh'}
-                                        {filterType === 'pdf' && 'PDF'}
+                                        {filterType === 'pdf' && 'Tài liệu PDF'}
                                         {filterType === 'markdown' && 'Văn bản & Markdown'}
                                     </span>
                                     {filterType !== 'all' ? (
@@ -1856,15 +1917,15 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'type' && (
-                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 max-h-84 overflow-y-auto text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                    <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 max-h-84 overflow-y-auto text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
-                                            { key: 'all', label: 'Tất cả loại tệp', icon: <FileText className="w-4 h-4 text-gray-400" /> },
-                                            { key: 'pdf', label: 'Tài liệu PDF (.pdf)', icon: <FileTypeIcon type="pdf" className="w-4 h-4" /> },
-                                            { key: 'document', label: 'Tài liệu Word (.docx)', icon: <FileText className="w-4 h-4 text-blue-500" /> },
-                                            { key: 'spreadsheet', label: 'Bảng tính Excel (.xlsx)', icon: <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> },
-                                            { key: 'presentation', label: 'Trình chiếu (.pptx)', icon: <FileBox className="w-4 h-4 text-amber-500" /> },
-                                            { key: 'photo', label: 'Hình ảnh (.png, .jpg)', icon: <ImageIcon className="w-4 h-4 text-rose-500" /> },
-                                            { key: 'markdown', label: 'Văn bản & Markdown (.txt, .md)', icon: <FileCode className="w-4 h-4 text-sky-500" /> },
+                                            { key: 'all', label: 'Tất cả loại tệp' },
+                                            { key: 'pdf', label: 'Tài liệu PDF' },
+                                            { key: 'document', label: 'Tài liệu Word' },
+                                            { key: 'spreadsheet', label: 'Bảng tính Excel' },
+                                            { key: 'presentation', label: 'Bài trình chiếu' },
+                                            { key: 'photo', label: 'Hình ảnh' },
+                                            { key: 'markdown', label: 'Văn bản & Markdown' },
                                         ].map((opt) => (
                                             <button
                                                 key={opt.key}
@@ -1873,14 +1934,13 @@ function FilesContent() {
                                                     setFilterType(opt.key);
                                                     setOpenFilterDropdown(null);
                                                 }}
-                                                className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                                className={`w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                     filterType === opt.key
-                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium'
                                                         : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                 }`}
                                             >
-                                                {opt.icon}
-                                                <span className="flex-1 truncate">{opt.label}</span>
+                                                <span className="truncate">{opt.label}</span>
                                                 {filterType === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                             </button>
                                         ))}
@@ -1921,11 +1981,11 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'people' && (
-                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                    <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
-                                            { key: 'all' as const, label: 'Mọi người (Anyone)', icon: <Users className="w-4 h-4 text-gray-400" /> },
-                                            { key: 'me' as const, label: 'Do tôi sở hữu (Owned by me)', icon: <User className="w-4 h-4 text-blue-500" /> },
-                                            { key: 'not_me' as const, label: 'Không do tôi sở hữu', icon: <Users className="w-4 h-4 text-purple-500" /> },
+                                            { key: 'all' as const, label: 'Mọi người' },
+                                            { key: 'me' as const, label: 'Do tôi sở hữu' },
+                                            { key: 'not_me' as const, label: 'Không do tôi sở hữu' },
                                         ].map((opt) => (
                                             <button
                                                 key={opt.key}
@@ -1934,14 +1994,13 @@ function FilesContent() {
                                                     setFilterPeople(opt.key);
                                                     setOpenFilterDropdown(null);
                                                 }}
-                                                className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                                className={`w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                     filterPeople === opt.key
-                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium'
                                                         : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                 }`}
                                             >
-                                                {opt.icon}
-                                                <span className="flex-1 truncate">{opt.label}</span>
+                                                <span className="truncate">{opt.label}</span>
                                                 {filterPeople === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                             </button>
                                         ))}
@@ -1984,13 +2043,13 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'modified' && (
-                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                    <div className="absolute top-full left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
-                                            { key: 'all' as const, label: 'Mọi lúc (Any time)', icon: <Clock className="w-4 h-4 text-gray-400" /> },
-                                            { key: 'today' as const, label: 'Hôm nay (Today)', icon: <Calendar className="w-4 h-4 text-blue-500" /> },
-                                            { key: '7days' as const, label: '7 ngày qua (Last 7 days)', icon: <Calendar className="w-4 h-4 text-emerald-500" /> },
-                                            { key: '30days' as const, label: '30 ngày qua (Last 30 days)', icon: <Calendar className="w-4 h-4 text-amber-500" /> },
-                                            { key: 'year' as const, label: 'Năm nay (This year)', icon: <Calendar className="w-4 h-4 text-purple-500" /> },
+                                            { key: 'all' as const, label: 'Mọi lúc' },
+                                            { key: 'today' as const, label: 'Hôm nay' },
+                                            { key: '7days' as const, label: '7 ngày qua' },
+                                            { key: '30days' as const, label: '30 ngày qua' },
+                                            { key: 'year' as const, label: 'Năm nay' },
                                         ].map((opt) => (
                                             <button
                                                 key={opt.key}
@@ -1999,14 +2058,13 @@ function FilesContent() {
                                                     setFilterModified(opt.key);
                                                     setOpenFilterDropdown(null);
                                                 }}
-                                                className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                                className={`w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                     filterModified === opt.key
-                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                        ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium'
                                                         : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                 }`}
                                             >
-                                                {opt.icon}
-                                                <span className="flex-1 truncate">{opt.label}</span>
+                                                <span className="truncate">{opt.label}</span>
                                                 {filterModified === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                             </button>
                                         ))}
@@ -2048,11 +2106,11 @@ function FilesContent() {
                                 </button>
 
                                 {openFilterDropdown === 'source' && (
-                                    <div className="absolute top-full left-0 mt-1 w-60 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                                    <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                                         {[
-                                            { key: 'all' as const, label: 'All sources (Tất cả nguồn)', icon: <HardDrive className="w-4 h-4 text-gray-400" /> },
-                                            { key: 'starred' as const, label: 'Starred (Có gắn dấu sao)', icon: <Star className="w-4 h-4 text-amber-500 fill-amber-400" /> },
-                                            { key: 'shared' as const, label: 'Shared with me (Được chia sẻ)', icon: <Share2 className="w-4 h-4 text-blue-500" /> },
+                                            { key: 'all' as const, label: 'Tất cả nguồn' },
+                                            { key: 'starred' as const, label: 'Có gắn dấu sao' },
+                                            { key: 'shared' as const, label: 'Được chia sẻ với tôi' },
                                         ].map((opt) => {
                                             const isSelected =
                                                 (opt.key === 'starred' && (filterSource === 'starred' || filterStarredOnly)) ||
@@ -2066,14 +2124,13 @@ function FilesContent() {
                                                         setFilterStarredOnly(opt.key === 'starred');
                                                         setOpenFilterDropdown(null);
                                                     }}
-                                                    className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                                    className={`w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
                                                         isSelected
-                                                            ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                            ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium'
                                                             : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
                                                     }`}
                                                 >
-                                                    {opt.icon}
-                                                    <span className="flex-1 truncate">{opt.label}</span>
+                                                    <span className="truncate">{opt.label}</span>
                                                     {isSelected && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
                                                 </button>
                                             );
@@ -2275,7 +2332,7 @@ function FilesContent() {
                                 <button
                                     onClick={handleBatchReindex}
                                     className="p-2 rounded-full hover:bg-purple-100 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 hover:text-purple-600 transition cursor-pointer"
-                                    title="Batch Re-Index AI"
+                                    title="Bóc tách & đồng bộ AI"
                                 >
                                     <Sparkles className="w-4 h-4 text-purple-600" />
                                 </button>

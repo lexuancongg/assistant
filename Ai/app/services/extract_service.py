@@ -22,8 +22,8 @@ class ExtractService:
 
     def extract(self, request: ExtractRequest):
 
-        # 1. Nếu là PDF/DOCX đã được index đầy đủ trong Qdrant -> tái sử dụng toàn văn đã trích xuất
-        #    để tránh chạy lại OCR/Vision 2-3 phút gây timeout khi bóc tách hàng loạt.
+        # 1. Nếu tệp đã được index đầy đủ trong Qdrant -> tái sử dụng toàn văn đã trích xuất
+        #    để tránh chạy lại OCR/Vision hoặc re-embedding file Excel lớn (>60s gây timeout) khi bóc tách.
         ext = ""
         if request.filePath:
             clean_path = request.filePath.split("?")[0].lower()
@@ -32,7 +32,10 @@ class ExtractService:
 
         reused_from_qdrant = False
         text = ""
-        if request.documentId and ext in {".pdf", ".docx"}:
+        if request.documentId and ext in {
+            ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".xlsm", ".csv",
+            ".pptx", ".ppt", ".txt", ".md", ".markdown",
+        }:
             try:
                 existing_text = self.qdrant_service.get_document_full_text(request.documentId, max_chars=45000)
                 if existing_text and len(existing_text.strip()) >= 120:

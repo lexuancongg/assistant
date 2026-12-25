@@ -41,18 +41,36 @@ public class DashboardService {
     private final ChatMessageRepository chatMessageRepository;
     private final ChatCitationRepository chatCitationRepository;
     private final DocumentChunkRepository documentChunkRepository;
+    private final FileVersionRepository fileVersionRepository;
     private final FileManagementService fileManagementService;
+    private final FolderService folderService;
 
     @Transactional
     public DashboardStatsResponse getStats() {
         Long companyId = resolveCurrentCompanyId();
+        User currentUser = resolveCurrentUser();
+        boolean isAdmin = currentUser == null || currentUser.getRole() == UserRole.ADMIN;
 
-        // 1. Core KPIs
-        long totalFiles = fileItemRepository.countByCompanyIdAndDeletedAtIsNull(companyId);
-        long totalBytes = fileItemRepository.sumSizeByCompanyId(companyId);
-        long aiIndexed = fileItemRepository.countByCompanyIdAndDeletedAtIsNullAndAiIndexed(companyId, true);
+        // 1. Active Files (RBAC-aware để KPI và biểu đồ tròn luôn khớp 100%)
+        List<FileItem> activeFiles = fileItemRepository.findByCompanyIdAndDeletedAtIsNull(companyId);
+        List<FileItem> accessibleFiles = isAdmin
+                ? activeFiles
+                : activeFiles.stream()
+                        .filter(f -> fileManagementService.hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
+                        .toList();
+
+        long totalFiles = accessibleFiles.size();
+        long totalBytes = accessibleFiles.stream()
+                .mapToLong(f -> f.getSizeBytes() != null ? f.getSizeBytes() : 0L)
+                .sum();
+        long aiIndexed = accessibleFiles.stream()
+                .filter(FileItem::isAiIndexed)
+                .count();
         long totalUsers = userRepository.count();
-        long totalFolders = folderRepository.count();
+        List<Folder> allFolders = folderRepository.findAll();
+        long totalFolders = isAdmin
+                ? allFolders.size()
+                : folderService.getVisibleFolderIds(currentUser, allFolders).size();
         long totalDepartments = departmentRepository.count();
 
         Company company = companyRepository.findById(companyId).orElse(null);
@@ -74,16 +92,22 @@ public class DashboardService {
             queriesGrowthPercent = Math.round(((aiQueriesToday - queriesYesterday) * 100.0 / queriesYesterday) * 10.0) / 10.0;
         }
 
-        // RAG Accuracy & citations (null nếu chưa có trích dẫn nào)
+        // RAG Accuracy: ưu tiên groundednessScore thật từ FactCheckerAgent (kẹp an toàn 0..100%)
         List<ChatMessageCitation> citations = chatCitationRepository.findAll();
-
-        OptionalDouble avgScoreOpt = citations.stream()
-                .filter(c -> c.getScore() != null)
-                .mapToDouble(ChatMessageCitation::getScore)
-                .average();
-        Double ragAccuracy = avgScoreOpt.isPresent()
-                ? Math.round(avgScoreOpt.getAsDouble() * 1000.0) / 10.0
-                : null;
+        Double avgGroundedness = chatMessageRepository.findAverageGroundednessScore();
+        Double ragAccuracy = null;
+        if (avgGroundedness != null) {
+            double clamped = Math.max(0.0, Math.min(1.0, avgGroundedness));
+            ragAccuracy = Math.round(clamped * 1000.0) / 10.0;
+        } else {
+            OptionalDouble avgScoreOpt = citations.stream()
+                    .filter(c -> c.getScore() != null)
+                    .mapToDouble(c -> Math.max(0.0, Math.min(1.0, c.getScore())))
+                    .average();
+            if (avgScoreOpt.isPresent()) {
+                ragAccuracy = Math.round(avgScoreOpt.getAsDouble() * 1000.0) / 10.0;
+            }
+        }
 
         // Citations per file
         Map<Long, Long> citationCountByFile = citations.stream()
@@ -91,7 +115,10 @@ public class DashboardService {
                 .collect(Collectors.groupingBy(c -> c.getFile().getId(), Collectors.counting()));
         Map<Long, Double> citationScoreByFile = citations.stream()
                 .filter(c -> c.getFile() != null && c.getScore() != null)
-                .collect(Collectors.groupingBy(c -> c.getFile().getId(), Collectors.averagingDouble(ChatMessageCitation::getScore)));
+                .collect(Collectors.groupingBy(
+                        c -> c.getFile().getId(),
+                        Collectors.averagingDouble(c -> Math.max(0.0, Math.min(1.0, c.getScore())))
+                ));
 
         // Average Latency from real chat messages in DB (null nếu chưa có chat)
         Double avgLatency = chatMessageRepository.findAverageLatency();
@@ -102,19 +129,12 @@ public class DashboardService {
         // Real Qdrant Cluster Status
         String qdrantStatus = checkQdrantHealth();
 
-        // Extended AI Metrics (User Feedback & Token Usage deprecated)
+        // Extended AI Metrics
         Double userSatisfactionRate = null;
         long totalChunksIndexed = documentChunkRepository.count();
         long monthlyTokensUsed = 0L;
 
-        // 2. Active Files & Format Breakdown
-        User currentUser = resolveCurrentUser();
-        List<FileItem> activeFiles = fileItemRepository.findByCompanyIdAndDeletedAtIsNull(companyId);
-        List<FileItem> accessibleFiles = (currentUser == null || currentUser.getRole() == UserRole.ADMIN)
-                ? activeFiles
-                : activeFiles.stream()
-                        .filter(f -> fileManagementService.hasFileAccess(f, currentUser, PermissionLevel.VIEWER))
-                        .toList();
+        // 2. Format Breakdown (từ chính accessibleFiles)
         List<FormatStatDto> formatStats = calculateFormatStats(accessibleFiles, accessibleFiles.size());
 
         // 3. Top Queried Documents (Real documents from DB, RBAC filtered)
@@ -247,7 +267,7 @@ public class DashboardService {
                     else if (ext.equals("markdown")) ext = "md";
 
                     long citeCount = citationCountByFile.getOrDefault(f.getId(), 0L);
-                    double score = citationScoreByFile.getOrDefault(f.getId(), 0.0);
+                    double score = Math.max(0.0, Math.min(1.0, citationScoreByFile.getOrDefault(f.getId(), 0.0)));
                     String helpfulness = score > 0
                             ? String.format("%.1f%%", score * 100.0)
                             : "N/A";
@@ -255,15 +275,18 @@ public class DashboardService {
                     // Real RAG citation count: number of times this file was cited in AI responses
                     long ragQueries = citeCount;
 
-                    long sizeBytes = f.getSizeBytes() != null ? f.getSizeBytes() : 1024000L;
-                    int chunks = Math.max(18, (int) (sizeBytes / 48000L));
+                    long sizeBytes = f.getSizeBytes() != null ? f.getSizeBytes() : 0L;
+                    int chunks = Math.max(1, (int) Math.ceil(sizeBytes / 4096.0));
 
                     String deptName = (f.getOwnerDepartment() != null)
                             ? f.getOwnerDepartment().getName()
                             : "Kho tri thức chung";
 
                     RbacInfo rbac = mapRbacInfo(f.getVisibility());
-                    String version = (f.getCurrentVersionId() != null) ? "v2.0" : "v1.0";
+                    int versionNo = fileVersionRepository.findTopByFile_IdOrderByVersionNoDesc(f.getId())
+                            .map(FileVersion::getVersionNo)
+                            .orElse(1);
+                    String version = "v" + Math.max(1, versionNo) + ".0";
 
                     return new TopDocDto(
                             f.getId(),

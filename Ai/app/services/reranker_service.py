@@ -15,6 +15,7 @@ from typing import List, Dict, Any, Optional
 class RerankerService:
 
     STOP_WORDS = {
+        # Vietnamese
         "cho", "toi", "tôi", "minh", "mình", "ban", "bạn", "xin", "gui", "gửi",
         "tim", "tìm", "xem", "lay", "lấy", "file", "tep", "tệp", "tai", "tài",
         "lieu", "liệu", "van", "văn", "ban", "bản", "co", "có", "nao", "nào",
@@ -24,6 +25,14 @@ class RerankerService:
         "phai", "phải", "lam", "làm", "thong", "thông", "tin", "noi", "nội",
         "dung", "tom", "tóm", "tat", "tắt", "nay", "này", "do", "đó", "the", "thế",
         "va", "và", "hoac", "hoặc", "hay", "nhu", "như", "mot", "một", "nhieu", "nhiều",
+        # English
+        "the", "is", "are", "was", "were", "be", "been", "being", "a", "an",
+        "in", "on", "at", "to", "for", "of", "with", "by", "from", "about",
+        "as", "into", "through", "what", "which", "who", "whom", "where", "when",
+        "why", "how", "can", "could", "would", "should", "do", "does", "did",
+        "have", "has", "had", "this", "that", "these", "those", "it", "its",
+        "and", "or", "but", "if", "not", "no", "me", "my", "please", "show",
+        "tell", "give", "find", "list", "get", "document", "documents", "files",
     }
 
     def __init__(self, top_n: int = 5):

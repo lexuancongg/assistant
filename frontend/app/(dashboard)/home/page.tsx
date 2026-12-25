@@ -607,6 +607,16 @@ export default function HomePage() {
 
         if (fileIds.length === 0) return;
 
+        // Tránh gọi API thừa nếu kéo thả vào đúng thư mục hiện đang chứa tệp
+        if (
+            fileIds.length === 1 &&
+            oldFolderId != null &&
+            String(oldFolderId) === String(targetFolderId)
+        ) {
+            toast(`Tệp đã nằm sẵn trong thư mục “${targetFolderName}”`);
+            return;
+        }
+
         try {
             if (fileIds.length > 1) {
                 await fileManagementService.moveFilesBatch(fileIds, targetFolderId);
@@ -748,42 +758,47 @@ export default function HomePage() {
             const isSharedWithMe = !isMe;
             const departmentOrFolder = file.folderName || file.ownerDepartmentName || 'Kho dữ liệu';
 
-            // Determine Reason Suggested (Chính xác theo thao tác thực tế)
-            const openedTime = getFileLastOpened(file.id);
-            let reason = '';
-            let rawDate = Date.now();
+            // Determine Reason Suggested: So sánh mốc thời gian thực tế giữa lần mở, hoạt động gần nhất và updatedAt
+            const openedTime = getFileLastOpened(file.id) || 0;
+            const logTime = matchingLog?.timestamp ? new Date(matchingLog.timestamp).getTime() : 0;
+            const updatedTime = file.updatedAt ? new Date(file.updatedAt).getTime() : 0;
+            const safeOpenedTime = isNaN(openedTime) ? 0 : openedTime;
+            const safeLogTime = isNaN(logTime) ? 0 : logTime;
+            const safeUpdatedTime = isNaN(updatedTime) ? 0 : updatedTime;
 
-            if (openedTime) {
-                // Người dùng thực sự đã mở/xem tệp này trên trình duyệt
-                const dateText = formatGoogleDriveDate(openedTime);
-                rawDate = openedTime;
+            let reason = '';
+            let rawDate = Math.max(safeOpenedTime, safeLogTime, safeUpdatedTime);
+
+            if (safeOpenedTime > 0 && safeOpenedTime >= safeLogTime && safeOpenedTime >= safeUpdatedTime) {
+                // Sự kiện mới nhất là người dùng vừa mở xem tệp
+                const dateText = formatGoogleDriveDate(safeOpenedTime);
                 reason = `Bạn đã mở • ${dateText}`;
-            } else if (matchingLog) {
+            } else if (matchingLog && safeLogTime >= safeUpdatedTime) {
                 const dateText = formatGoogleDriveDate(matchingLog.timestamp);
-                rawDate = new Date(matchingLog.timestamp || Date.now()).getTime();
-                const isActorMe = isCurrentUser(matchingLog.actorName) || isMe;
+                const isActorMe = matchingLog.actorName ? isCurrentUser(matchingLog.actorName) : isMe;
+                const actorLabel = matchingLog.actorName || owner;
                 const logType = (matchingLog.type || '').toLowerCase();
 
                 if (logType === 'share') {
-                    reason = isActorMe ? `Bạn đã chia sẻ • ${dateText}` : `${matchingLog.actorName} đã chia sẻ • ${dateText}`;
+                    reason = isActorMe ? `Bạn đã chia sẻ • ${dateText}` : `${actorLabel} đã chia sẻ • ${dateText}`;
                 } else if (logType === 'comment') {
-                    reason = isActorMe ? `Bạn đã nhận xét • ${dateText}` : `${matchingLog.actorName} đã nhận xét • ${dateText}`;
+                    reason = isActorMe ? `Bạn đã nhận xét • ${dateText}` : `${actorLabel} đã nhận xét • ${dateText}`;
                 } else if (logType === 'download') {
-                    reason = isActorMe ? `Bạn đã tải xuống • ${dateText}` : `${matchingLog.actorName} đã tải xuống • ${dateText}`;
+                    reason = isActorMe ? `Bạn đã tải xuống • ${dateText}` : `${actorLabel} đã tải xuống • ${dateText}`;
                 } else if (logType === 'update') {
-                    reason = isActorMe ? `Bạn đã chỉnh sửa • ${dateText}` : `${matchingLog.actorName} đã chỉnh sửa • ${dateText}`;
+                    reason = isActorMe ? `Bạn đã chỉnh sửa • ${dateText}` : `${actorLabel} đã chỉnh sửa • ${dateText}`;
                 } else if (logType === 'upload') {
-                    reason = isActorMe ? `Bạn đã tải lên • ${dateText}` : `${matchingLog.actorName} đã tải lên • ${dateText}`;
+                    reason = isActorMe ? `Bạn đã tải lên • ${dateText}` : `${actorLabel} đã tải lên • ${dateText}`;
                 } else {
-                    reason = isActorMe ? `Bạn đã tải lên • ${dateText}` : `${matchingLog.actorName} đã chia sẻ • ${dateText}`;
+                    reason = isActorMe ? `Bạn đã cập nhật • ${dateText}` : `${actorLabel} đã cập nhật • ${dateText}`;
                 }
             } else if (file.updatedAt) {
                 const dateText = formatGoogleDriveDate(file.updatedAt);
-                rawDate = new Date(file.updatedAt).getTime();
                 reason = isMe
                     ? `Bạn đã tải lên • ${dateText}`
                     : `${file.uploadedByName || owner} đã chia sẻ • ${dateText}`;
             } else {
+                rawDate = Date.now();
                 reason = isMe ? 'Bạn đã tải lên • Hôm nay' : `${file.uploadedByName || owner} đã chia sẻ • Hôm nay`;
             }
 
@@ -823,13 +838,14 @@ export default function HomePage() {
                 visibility: file.visibility,
                 aiIndexed: file.aiIndexed,
                 description: (file as any).description,
-                _priority: (openedTime ? 3 : 0) + (isMe ? 2 : 0) + (starredFileIdSet.has(file.id.toString()) ? 1 : 0),
+                _priority: (safeOpenedTime > 0 ? 1 : 0) + (starredFileIdSet.has(file.id.toString()) ? 1 : 0),
             };
         });
 
+        // Xếp ưu tiên theo độ mới thực tế (sự kiện vừa tải lên / chỉnh sửa / mở gần nhất luôn lên đầu)
         mapped.sort((a, b) => {
-            if (b._priority !== a._priority) return b._priority - a._priority;
-            return b.rawDate - a.rawDate;
+            if (b.rawDate !== a.rawDate) return b.rawDate - a.rawDate;
+            return b._priority - a._priority;
         });
 
         return mapped;
@@ -888,8 +904,9 @@ export default function HomePage() {
                     _latestRawDate: activity?.latestRawDate ?? 0,
                     _fileCount: activity?.fileCount ?? 0,
                 });
-                if (item.subForders && item.subForders.length > 0) {
-                    traverse(item.subForders, item.name);
+                const childFolders = item.children || item.subForders;
+                if (childFolders && childFolders.length > 0) {
+                    traverse(childFolders, item.name);
                 }
             }
         };
@@ -1511,12 +1528,16 @@ export default function HomePage() {
         }
     };
 
-    // Xử lý Double Click: mở trực tiếp các định dạng xem trước được (Office, PDF, Markdown, Text, Hình ảnh)
+    // Xử lý Double Click: mở trực tiếp bảng tính bằng ONLYOFFICE, các định dạng khác mở xem trước mượt
     const handleFileDoubleClick = (file: UnifiedSuggestedFile) => {
         recordFileOpened(file.id);
         fileManagementService.markFileOpened(file.id).catch(() => {});
-        const ext = file.fileType?.toLowerCase() || '';
-        const isPreviewable = ['doc', 'docx', 'odt', 'rtf', 'pdf', 'xlsx', 'xls', 'pptx', 'ppt', 'md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+        const ext = (file.fileType || file.name.split('.').pop() || '').toLowerCase();
+        if (['xlsx', 'xls', 'xlsm'].includes(ext)) {
+            setOnlyOfficeModalFile(file);
+            return;
+        }
+        const isPreviewable = ['doc', 'docx', 'odt', 'rtf', 'pdf', 'pptx', 'ppt', 'md', 'markdown', 'txt', 'json', 'log', 'sql', 'py', 'java', 'ts', 'tsx', 'html', 'css', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
         if (isPreviewable) {
             handleOpenInGoogleDocs(file);
         } else {
@@ -1906,9 +1927,18 @@ export default function HomePage() {
 
                                                             {/* 4. Vị trí Column */}
                                                             <td className="py-2 px-3 text-[#444746] dark:text-slate-400 font-normal">
-                                                                <div
-                                                                    className="flex items-center gap-1.5 truncate text-[11.5px]"
-                                                                    title={file.location}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => {
+                                                                        e.stopPropagation();
+                                                                        if (file.folderId != null) {
+                                                                            router.push(`/files?folderId=${file.folderId}`);
+                                                                        } else {
+                                                                            router.push('/files');
+                                                                        }
+                                                                    }}
+                                                                    className="flex items-center gap-1.5 truncate max-w-full text-[11.5px] hover:text-[#0b57d0] dark:hover:text-blue-400 hover:underline transition cursor-pointer"
+                                                                    title={`Mở thư mục: ${file.location}`}
                                                                 >
                                                                     {file.location === 'Drive' || file.location === 'Kho dữ liệu' ? (
                                                                         <div className="w-3.5 h-3.5 rounded border border-gray-400/80 dark:border-slate-500 flex items-center justify-center text-[7px] font-bold text-gray-600 dark:text-slate-300 shrink-0">
@@ -1918,7 +1948,7 @@ export default function HomePage() {
                                                                         <Folder className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400 fill-[#444746]/20 shrink-0" />
                                                                     )}
                                                                     <span className="truncate">{file.location}</span>
-                                                                </div>
+                                                                </button>
                                                             </td>
 
                                                             {/* 5. Menu Action Column */}

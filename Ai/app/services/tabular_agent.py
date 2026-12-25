@@ -111,6 +111,7 @@ class TabularAnalyticsAgent:
         document_paths: Optional[Dict[str, str]],
         retrieved_sources: Optional[List[Dict[str, Any]]] = None,
         question: str = "",
+        needs_tabular_hint: bool = False,
     ) -> List[Tuple[str, str, str]]:
         """
         Trả về danh sách tối đa 2 tệp bảng tính (doc_id, file_name, storage_path)
@@ -168,17 +169,11 @@ class TabularAnalyticsAgent:
             if score > 0:
                 ranked.append((score, sid))
 
-        # Nếu câu hỏi có vẻ hỏi về dữ liệu bảng nhưng chưa match tên file, và chỉ có 1 tệp Excel trong Drive
-        if not ranked and len(tabular_map) == 1:
-            analytical_hints = (
-                "bao nhiêu", "tổng", "nhiều nhất", "ít nhất", "cao nhất", "thấp nhất",
-                "trung bình", "top ", "danh sách", "thống kê", "doanh thu", "chi tiêu",
-                "đơn hàng", "khách hàng", "sản phẩm", "chi nhánh", "lương", "nhân viên",
-                "tỷ lệ", "phần trăm", "so sánh", "lọc", "đếm", "bảng", "excel", "sheet",
-            )
-            if any(h in q_lower for h in analytical_hints):
-                only_id = next(iter(tabular_map.keys()))
-                ranked.append((0.1, only_id))
+        # Nếu RouterAgent nhận diện câu hỏi cần phân tích dữ liệu định lượng/bảng biểu (đa ngôn ngữ)
+        # và chưa match tên file, ưu tiên kiểm tra các tệp bảng tính được phép (tối đa 2 tệp)
+        if not ranked and needs_tabular_hint:
+            for sid in list(tabular_map.keys())[:2]:
+                ranked.append((0.1, sid))
 
         ranked.sort(key=lambda x: x[0], reverse=True)
         selected = []
@@ -311,7 +306,7 @@ class TabularAnalyticsAgent:
             return text[:6000]
         return str(value)[:6000]
 
-    def _safe_exec(self, code: str, dfs: Dict[str, pd.DataFrame]) -> str:
+    def _safe_exec(self, code: str, dfs: Dict[str, pd.DataFrame]) -> Tuple[str, bool]:
         self._validate_ast(code)
         env: Dict[str, Any] = {
             "__builtins__": _SAFE_BUILTINS,
@@ -324,7 +319,13 @@ class TabularAnalyticsAgent:
         exec(compile(code, "<tabular_agent>", "exec"), env, env)
         if "result" not in env:
             raise ValueError("Mã Python không gán biến `result`.")
-        return self._format_result(env["result"])
+        val = env["result"]
+        is_empty = (
+            val is None
+            or (isinstance(val, (pd.DataFrame, pd.Series)) and val.empty)
+            or (isinstance(val, (list, dict, set, tuple)) and len(val) == 0)
+        )
+        return self._format_result(val), is_empty
 
     def _generate_pandas_code(
         self,
@@ -377,6 +378,7 @@ Nhiệm vụ: Viết một đoạn code Python ngắn gọn, chính xác, CHỈ 
         document_paths: Optional[Dict[str, str]],
         retrieved_sources: Optional[List[Dict[str, Any]]] = None,
         history: Optional[List[Any]] = None,
+        needs_tabular_hint: bool = False,
     ) -> Optional[TabularResult]:
         candidates = self.find_candidate_tabular_docs(
             allowed_document_ids=allowed_document_ids,
@@ -384,6 +386,7 @@ Nhiệm vụ: Viết một đoạn code Python ngắn gọn, chính xác, CHỈ 
             document_paths=document_paths,
             retrieved_sources=retrieved_sources,
             question=question,
+            needs_tabular_hint=needs_tabular_hint,
         )
         if not candidates:
             return None
@@ -412,10 +415,10 @@ Nhiệm vụ: Viết một đoạn code Python ngắn gọn, chính xác, CHỈ 
                     continue
 
                 try:
-                    output_text = self._safe_exec(code, dfs)
-                    if "0 kết quả" in output_text:
+                    output_text, is_empty = self._safe_exec(code, dfs)
+                    if is_empty:
                         raise ValueError(
-                            "Truy vấn trả về 0 dòng kết quả. Hãy kiểm tra lại điều kiện lọc chuỗi so với đúng các giá trị duy nhất trong schema (ví dụ bỏ tiền tố như 'chi nhánh', 'hạng', 'phòng'... nếu schema không có)."
+                            "Truy vấn trả về kết quả rỗng. Hãy kiểm tra lại điều kiện lọc chuỗi so với đúng các giá trị duy nhất trong schema (ví dụ bỏ tiền tố thừa nếu schema không có)."
                         )
                 except Exception as first_err:
                     logger.warning(
@@ -431,7 +434,7 @@ Nhiệm vụ: Viết một đoạn code Python ngắn gọn, chính xác, CHỈ 
                     )
                     if not code or code == "NOT_APPLICABLE":
                         continue
-                    output_text = self._safe_exec(code, dfs)
+                    output_text, _ = self._safe_exec(code, dfs)
 
                 if output_text and output_text.strip():
                     logger.info(

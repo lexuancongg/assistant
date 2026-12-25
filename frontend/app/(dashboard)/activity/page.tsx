@@ -23,7 +23,8 @@ import {
     Download,
     Clock,
     X,
-    RefreshCw,
+    Search,
+    ChevronDown,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import toast from 'react-hot-toast';
@@ -37,10 +38,13 @@ import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import UserAvatar from '@/components/common/UserAvatar';
 
 // Unified Activity Item interface
+type ActivityActionType = 'UPLOAD' | 'DOWNLOAD' | 'UPDATE' | 'SHARE' | 'DELETE' | 'AI' | 'REQUEST' | 'VIEW' | 'OTHER';
+
 interface UnifiedActivityItem {
     id: string;
     rawId: string | number;
     kind: 'LOG' | 'REQUEST' | 'REALTIME';
+    actionType: ActivityActionType;
     name: string;
     fileId?: string | number | null;
     fileType?: string | null;
@@ -49,6 +53,7 @@ interface UnifiedActivityItem {
     ownerName: string;
     location: string;
     timestamp: string;
+    fullTimestamp: string;
     rawTime: number;
     accessRequest?: AccessRequestDto;
 }
@@ -57,7 +62,7 @@ interface UnifiedActivityItem {
 function getFileTypeConfig(extOrType: string) {
     const ext = extOrType.toLowerCase();
 
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
         return {
             icon: FileSpreadsheet,
             color: 'text-emerald-700 dark:text-emerald-400',
@@ -190,6 +195,36 @@ function formatDriveDate(dateStr?: string | null): string {
     return `${day} thg ${month}`;
 }
 
+// Full audit timestamp: dd/MM/yyyy HH:mm:ss
+function formatFullAuditDate(dateStr?: string | null): string {
+    if (!dateStr) return '';
+    const date = parseActivityDate(dateStr);
+    if (!date) return dateStr;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function resolveLogActionType(rawType?: string | null, actionLabel?: string | null): ActivityActionType {
+    const t = (rawType || '').trim().toLowerCase();
+    if (t === 'upload' || t === 'create') return 'UPLOAD';
+    if (t === 'download') return 'DOWNLOAD';
+    if (t === 'update' || t === 'edit' || t === 'rename' || t === 'move') return 'UPDATE';
+    if (t === 'share' || t === 'permission' || t.startsWith('access_')) return 'SHARE';
+    if (t === 'delete' || t === 'trash' || t === 'remove') return 'DELETE';
+    if (t === 'view' || t === 'open') return 'VIEW';
+    if (t === 'ai' || t === 'rag' || t === 'extract' || t === 'chat') return 'AI';
+
+    const txt = (actionLabel || '').toLowerCase();
+    if (txt.includes('tải lên')) return 'UPLOAD';
+    if (txt.includes('tải xuống')) return 'DOWNLOAD';
+    if (txt.includes('sửa') || txt.includes('cập nhật') || txt.includes('đổi tên') || txt.includes('di chuyển')) return 'UPDATE';
+    if (txt.includes('chia sẻ') || txt.includes('quyền')) return 'SHARE';
+    if (txt.includes('xóa')) return 'DELETE';
+    if (txt.includes('đã xem') || txt.includes('đã mở')) return 'VIEW';
+    if (/\bai\b/.test(txt) || txt.includes('gemini') || txt.includes('bóc tách') || txt.includes('hỏi ai')) return 'AI';
+    return 'OTHER';
+}
+
 export default function ActivityPage() {
     usePageBreadcrumb(['Hoạt động']);
     const router = useRouter();
@@ -278,6 +313,7 @@ export default function ActivityPage() {
             ]);
             if (logsRes.status === 'fulfilled') {
                 setLogs(logsRes.value || []);
+                setLiveNotifs([]);
             } else {
                 setLogs([]);
                 setFetchError('Không thể tải nhật ký hoạt động');
@@ -305,17 +341,23 @@ export default function ActivityPage() {
     useEffect(() => {
         const handleWs = (e: any) => {
             const notif: WsNotification = e.detail;
-            setLiveNotifs((prev) => [notif, ...prev.slice(0, 29)]);
+            setLiveNotifs((prev) => {
+                if (prev.some((p) => p.id === notif.id)) return prev;
+                return [notif, ...prev.slice(0, 29)];
+            });
         };
         window.addEventListener('new_ws_notification', handleWs);
         return () => window.removeEventListener('new_ws_notification', handleWs);
     }, []);
 
-    // Close action menu on click outside
+    // Close action menu & filter dropdown on click outside
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
             if (!(e.target as HTMLElement).closest('.action-menu-container')) {
                 setActiveActionMenuId(null);
+            }
+            if (!(e.target as HTMLElement).closest('.activity-filter-dropdown')) {
+                setOpenFilterDropdown(null);
             }
         };
         document.addEventListener('click', handleClickOutside);
@@ -338,6 +380,7 @@ export default function ActivityPage() {
                 id: `req-${req.id}`,
                 rawId: req.id,
                 kind: 'REQUEST',
+                actionType: 'REQUEST',
                 name: req.fileName || req.folderName || 'Tài liệu cần duyệt',
                 fileId: req.fileId,
                 fileType: req.folderId ? 'folder' : 'file',
@@ -346,6 +389,7 @@ export default function ActivityPage() {
                 ownerName: owner,
                 location: reqLocation,
                 timestamp: formatDriveDate(req.createdAt),
+                fullTimestamp: formatFullAuditDate(req.createdAt),
                 rawTime: date.getTime(),
                 accessRequest: req,
             });
@@ -361,22 +405,34 @@ export default function ActivityPage() {
             const nType = (notif.type || '').toUpperCase();
             let wsAction = `${actor} đã chia sẻ`;
             let wsLocation = notif.folderName || 'Được chia sẻ với tôi';
+            let wsActionType: ActivityActionType = 'SHARE';
             if (nType === 'UPLOAD') {
                 wsAction = `${actor} đã tải lên`;
                 wsLocation = notif.folderName || 'Kho dữ liệu';
+                wsActionType = 'UPLOAD';
             } else if (nType === 'ACCESS_REQUEST') {
                 wsAction = `${actor} yêu cầu quyền truy cập`;
                 wsLocation = notif.folderName || 'Yêu cầu quyền';
+                wsActionType = 'REQUEST';
             } else if (nType === 'ACCESS_APPROVED') {
                 wsAction = `${actor} đã duyệt quyền truy cập`;
+                wsActionType = 'SHARE';
             } else if (nType === 'ACCESS_REJECTED') {
                 wsAction = `${actor} đã từ chối yêu cầu quyền`;
+                wsActionType = 'SHARE';
+            } else if (nType === 'DELETE') {
+                wsAction = `${actor} đã xóa tệp`;
+                wsActionType = 'DELETE';
+            } else if (nType === 'UPDATE') {
+                wsAction = `${actor} đã cập nhật`;
+                wsActionType = 'UPDATE';
             }
 
             result.push({
                 id: `ws-${notif.id}`,
                 rawId: notif.id,
                 kind: 'REALTIME',
+                actionType: wsActionType,
                 name: notif.fileName || 'Tài liệu mới',
                 fileId: notif.fileId,
                 fileType: 'file',
@@ -385,6 +441,7 @@ export default function ActivityPage() {
                 ownerName: owner,
                 location: wsLocation,
                 timestamp: formatDriveDate(date.toISOString()),
+                fullTimestamp: formatFullAuditDate(date.toISOString()),
                 rawTime: date.getTime(),
             });
         });
@@ -415,6 +472,7 @@ export default function ActivityPage() {
                 id: `log-${log.id}`,
                 rawId: log.id,
                 kind: 'LOG',
+                actionType: resolveLogActionType(log.type, actionLabel),
                 name: log.targetName || 'Tài liệu không tên',
                 fileId: log.fileId,
                 fileType: log.fileType,
@@ -423,6 +481,7 @@ export default function ActivityPage() {
                 ownerName: owner,
                 location: log.location || (log.type === 'share' ? 'Được chia sẻ với tôi' : 'Kho dữ liệu'),
                 timestamp: formatDriveDate(dateSource),
+                fullTimestamp: formatFullAuditDate(dateSource),
                 rawTime,
             });
         });
@@ -434,6 +493,12 @@ export default function ActivityPage() {
     const [auditActorFilter, setAuditActorFilter] = useState<string>('ALL');
     const [auditActionFilter, setAuditActionFilter] = useState<string>('ALL');
     const [auditDateFilter, setAuditDateFilter] = useState<string>('ALL');
+    const [auditSearchQuery, setAuditSearchQuery] = useState<string>('');
+    const [openFilterDropdown, setOpenFilterDropdown] = useState<'actor' | 'action' | 'date' | null>(null);
+
+    useEffect(() => {
+        setVisibleCount(20);
+    }, [auditActorFilter, auditActionFilter, auditDateFilter, auditSearchQuery]);
 
     const actorOptions = useMemo(() => {
         const set = new Set<string>();
@@ -448,54 +513,38 @@ export default function ActivityPage() {
         const startToday = new Date();
         startToday.setHours(0, 0, 0, 0);
         const todayMs = startToday.getTime();
+        const q = auditSearchQuery.trim().toLowerCase();
 
         return unifiedItems.filter((item) => {
             if (auditActorFilter !== 'ALL' && item.actorName !== auditActorFilter) {
                 return false;
             }
             if (auditActionFilter !== 'ALL') {
-                const txt = (item.actionText || '').toLowerCase();
-                if (auditActionFilter === 'UPLOAD' && !txt.includes('tải lên')) return false;
-                if (auditActionFilter === 'DOWNLOAD' && !txt.includes('tải xuống')) return false;
-                if (auditActionFilter === 'VIEW' && !(txt.includes('đã xem') || txt.includes('đã mở'))) return false;
-                if (auditActionFilter === 'SHARE' && !(txt.includes('chia sẻ') || txt.includes('quyền'))) return false;
-                if (auditActionFilter === 'DELETE' && !txt.includes('xóa')) return false;
-                if (auditActionFilter === 'AI' && !(txt.includes('ai') || txt.includes('gemini') || txt.includes('hỏi') || txt.includes('bóc tách'))) return false;
+                if (auditActionFilter === 'SHARE') {
+                    if (item.actionType !== 'SHARE' && item.actionType !== 'REQUEST') return false;
+                } else if (item.actionType !== auditActionFilter) {
+                    return false;
+                }
             }
             if (auditDateFilter !== 'ALL') {
                 if (auditDateFilter === 'TODAY' && item.rawTime < todayMs) return false;
                 if (auditDateFilter === '7D' && now - item.rawTime > 7 * 86400 * 1000) return false;
                 if (auditDateFilter === '30D' && now - item.rawTime > 30 * 86400 * 1000) return false;
             }
+            if (q) {
+                const haystack = `${item.name} ${item.actionText} ${item.actorName} ${item.location}`.toLowerCase();
+                if (!haystack.includes(q)) return false;
+            }
             return true;
         });
-    }, [unifiedItems, auditActorFilter, auditActionFilter, auditDateFilter]);
-
-    const handleExportAuditCsv = () => {
-        if (filteredItems.length === 0) {
-            toast.error('Không có dữ liệu hoạt động để xuất');
-            return;
-        }
-        const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-        const rows = [
-            ['Thời gian', 'Người thực hiện', 'Hành động', 'Tài liệu / Đối tượng', 'Chủ sở hữu', 'Vị trí', 'Loại nguồn'].map(esc).join(','),
-            ...filteredItems.map((it) =>
-                [it.timestamp, it.actorName, it.actionText, it.name, it.ownerName, it.location, it.kind].map(esc).join(',')
-            ),
-        ];
-        const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `nhat-ky-kiem-toan-${new Date().toISOString().slice(0, 10)}.csv`;
-        a.click();
-        URL.revokeObjectURL(url);
-        toast.success(`Đã xuất ${filteredItems.length} dòng nhật ký kiểm toán (.csv)`);
-    };
+    }, [unifiedItems, auditActorFilter, auditActionFilter, auditDateFilter, auditSearchQuery]);
 
     const handleOpenFile = (item: UnifiedActivityItem) => {
         if (item.kind === 'REQUEST') {
             router.push('/access-requests');
+        } else if (item.actionType === 'DELETE') {
+            toast('Tệp đã bị xóa — đang chuyển tới Thùng rác', { icon: '🗑️' });
+            router.push('/trash');
         } else if (item.fileId) {
             router.push(`/files?fileId=${item.fileId}`);
         } else {
@@ -530,92 +579,263 @@ export default function ActivityPage() {
                     <h1 className="text-[20px] font-normal text-[#1f1f1f] dark:text-slate-100 tracking-normal select-none">
                         Hoạt động
                     </h1>
-                    <div className="flex items-center gap-2">
-                        <button
-                            type="button"
-                            onClick={handleExportAuditCsv}
-                            disabled={filteredItems.length === 0}
-                            className="h-8 px-3.5 rounded-full border border-[#DADCE0] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#F0F4F9] dark:hover:bg-slate-800 text-[#1F1F1F] dark:text-slate-200 text-[12px] font-normal inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-                            title="Xuất nhật ký kiểm toán CSV"
-                        >
-                            <Download className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
-                            <span>Xuất kiểm toán</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={fetchData}
-                            disabled={loading}
-                            className="p-1.5 rounded-full text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer disabled:opacity-50"
-                            title="Làm mới"
-                        >
-                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setShowInfoPanel(!showInfoPanel)}
-                            className={`p-1.5 rounded-full transition cursor-pointer ${
-                                showInfoPanel
-                                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600'
-                                    : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800'
-                            }`}
-                            title="Chi tiết & Hoạt động"
-                        >
-                            <Info className="w-4 h-4" />
-                        </button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 mt-2.5 pb-1">
-                        <select
-                            value={auditActorFilter}
-                            onChange={(e) => setAuditActorFilter(e.target.value)}
-                            className="h-8 px-3 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-normal text-[#444746] dark:text-slate-200 focus:outline-none focus:border-[#0B57D0] cursor-pointer"
-                            aria-label="Lọc theo người thực hiện"
-                        >
-                            <option value="ALL">Người thực hiện: Tất cả</option>
-                            {actorOptions.map((a) => (
-                                <option key={a} value={a}>
-                                    {a}
-                                </option>
-                            ))}
-                        </select>
-                        <select
-                            value={auditActionFilter}
-                            onChange={(e) => setAuditActionFilter(e.target.value)}
-                            className="h-8 px-3 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-normal text-[#444746] dark:text-slate-200 focus:outline-none focus:border-[#0B57D0] cursor-pointer"
-                            aria-label="Lọc theo loại hành động"
-                        >
-                            <option value="ALL">Hành động: Tất cả</option>
-                            <option value="UPLOAD">Tải lên</option>
-                            <option value="VIEW">Xem / Mở</option>
-                            <option value="DOWNLOAD">Tải xuống</option>
-                            <option value="SHARE">Chia sẻ / Quyền</option>
-                            <option value="DELETE">Xóa</option>
-                            <option value="AI">Hỏi AI / Khai thác</option>
-                        </select>
-                        <select
-                            value={auditDateFilter}
-                            onChange={(e) => setAuditDateFilter(e.target.value)}
-                            className="h-8 px-3 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-normal text-[#444746] dark:text-slate-200 focus:outline-none focus:border-[#0B57D0] cursor-pointer"
-                            aria-label="Lọc theo thời gian"
-                        >
-                            <option value="ALL">Thời gian: Tất cả</option>
-                            <option value="TODAY">Hôm nay</option>
-                            <option value="7D">7 ngày qua</option>
-                            <option value="30D">30 ngày qua</option>
-                        </select>
-                        {(auditActorFilter !== 'ALL' || auditActionFilter !== 'ALL' || auditDateFilter !== 'ALL') && (
+                    <button
+                        type="button"
+                        onClick={() => setShowInfoPanel(!showInfoPanel)}
+                        className={`p-1.5 rounded-full transition cursor-pointer ${
+                            showInfoPanel
+                                ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600'
+                                : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Chi tiết & Hoạt động"
+                    >
+                        <Info className="w-4 h-4" />
+                    </button>
+                </div>
+
+                {/* Filter bar — Google Drive custom dropdown chips matching /files */}
+                <div className="flex flex-wrap items-center gap-2 mt-3 pb-2">
+                    <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#5f6368] dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                            type="text"
+                            value={auditSearchQuery}
+                            onChange={(e) => setAuditSearchQuery(e.target.value)}
+                            placeholder="Tìm tên tệp, vị trí..."
+                            className="h-[34px] pl-8 pr-7 w-52 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[13px] font-normal text-[#1f1f1f] dark:text-slate-200 placeholder:text-[#5f6368] focus:outline-none focus:border-[#0b57d0] focus:bg-white transition-colors"
+                            aria-label="Tìm kiếm nhật ký hoạt động"
+                        />
+                        {auditSearchQuery && (
                             <button
                                 type="button"
-                                onClick={() => {
-                                    setAuditActorFilter('ALL');
-                                    setAuditActionFilter('ALL');
-                                    setAuditDateFilter('ALL');
-                                }}
-                                className="h-8 px-3 rounded-lg text-[12px] text-[#0B57D0] hover:bg-[#E8F0FE] dark:hover:bg-slate-800 cursor-pointer"
+                                onClick={() => setAuditSearchQuery('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                                title="Xóa từ khóa"
                             >
-                                Xóa bộ lọc
+                                <X className="w-3.5 h-3.5" />
                             </button>
                         )}
                     </div>
+
+                    {/* 1. Actor Dropdown */}
+                    <div className="relative activity-filter-dropdown">
+                        <button
+                            type="button"
+                            onClick={() => setOpenFilterDropdown(openFilterDropdown === 'actor' ? null : 'actor')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
+                                auditActorFilter !== 'ALL'
+                                    ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                    : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
+                            }`}
+                        >
+                            <span>{auditActorFilter === 'ALL' ? 'Người thực hiện' : auditActorFilter}</span>
+                            {auditActorFilter !== 'ALL' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setAuditActorFilter('ALL');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc người thực hiện"
+                                >
+                                    <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-[#C4C7C5]" />
+                            )}
+                        </button>
+
+                        {openFilterDropdown === 'actor' && (
+                            <div className="absolute top-full left-0 mt-1 w-60 max-h-72 overflow-y-auto bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] select-none text-gray-800 dark:text-slate-200">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setAuditActorFilter('ALL');
+                                        setOpenFilterDropdown(null);
+                                    }}
+                                    className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                        auditActorFilter === 'ALL'
+                                            ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                            : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                    }`}
+                                >
+                                    <Users className="w-4 h-4 text-gray-400 shrink-0" />
+                                    <span className="flex-1 truncate">Tất cả người thực hiện</span>
+                                    {auditActorFilter === 'ALL' && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
+                                </button>
+                                {actorOptions.map((actor) => (
+                                    <button
+                                        key={actor}
+                                        type="button"
+                                        onClick={() => {
+                                            setAuditActorFilter(actor);
+                                            setOpenFilterDropdown(null);
+                                        }}
+                                        className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                            auditActorFilter === actor
+                                                ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                        }`}
+                                    >
+                                        <span className={`w-4 h-4 rounded-full text-[9px] text-white flex items-center justify-center shrink-0 ${getAvatarColor(actor)}`}>
+                                            {actor.charAt(0).toUpperCase()}
+                                        </span>
+                                        <span className="flex-1 truncate">{actor}</span>
+                                        {auditActorFilter === actor && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 2. Action Dropdown */}
+                    <div className="relative activity-filter-dropdown">
+                        <button
+                            type="button"
+                            onClick={() => setOpenFilterDropdown(openFilterDropdown === 'action' ? null : 'action')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
+                                auditActionFilter !== 'ALL'
+                                    ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                    : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
+                            }`}
+                        >
+                            <span>
+                                {auditActionFilter === 'ALL' && 'Hành động'}
+                                {auditActionFilter === 'UPLOAD' && 'Tải lên'}
+                                {auditActionFilter === 'UPDATE' && 'Chỉnh sửa / Cập nhật'}
+                                {auditActionFilter === 'VIEW' && 'Xem / Mở'}
+                                {auditActionFilter === 'DOWNLOAD' && 'Tải xuống'}
+                                {auditActionFilter === 'SHARE' && 'Chia sẻ / Quyền'}
+                                {auditActionFilter === 'DELETE' && 'Xóa'}
+                                {auditActionFilter === 'AI' && 'Hỏi AI / Khai thác'}
+                            </span>
+                            {auditActionFilter !== 'ALL' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setAuditActionFilter('ALL');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc hành động"
+                                >
+                                    <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-[#C4C7C5]" />
+                            )}
+                        </button>
+
+                        {openFilterDropdown === 'action' && (
+                            <div className="absolute top-full left-0 mt-1 w-56 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] select-none text-gray-800 dark:text-slate-200">
+                                {[
+                                    { key: 'ALL', label: 'Tất cả hành động' },
+                                    { key: 'UPLOAD', label: 'Tải lên' },
+                                    { key: 'UPDATE', label: 'Chỉnh sửa / Cập nhật' },
+                                    { key: 'VIEW', label: 'Xem / Mở' },
+                                    { key: 'DOWNLOAD', label: 'Tải xuống' },
+                                    { key: 'SHARE', label: 'Chia sẻ / Quyền' },
+                                    { key: 'DELETE', label: 'Xóa' },
+                                    { key: 'AI', label: 'Hỏi AI / Khai thác' },
+                                ].map((opt) => (
+                                    <button
+                                        key={opt.key}
+                                        type="button"
+                                        onClick={() => {
+                                            setAuditActionFilter(opt.key);
+                                            setOpenFilterDropdown(null);
+                                        }}
+                                        className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                            auditActionFilter === opt.key
+                                                ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                        }`}
+                                    >
+                                        <span className="flex-1 truncate">{opt.label}</span>
+                                        {auditActionFilter === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 3. Date Dropdown */}
+                    <div className="relative activity-filter-dropdown">
+                        <button
+                            type="button"
+                            onClick={() => setOpenFilterDropdown(openFilterDropdown === 'date' ? null : 'date')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
+                                auditDateFilter !== 'ALL'
+                                    ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                    : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
+                            }`}
+                        >
+                            <span>
+                                {auditDateFilter === 'ALL' && 'Thời gian'}
+                                {auditDateFilter === 'TODAY' && 'Hôm nay'}
+                                {auditDateFilter === '7D' && '7 ngày qua'}
+                                {auditDateFilter === '30D' && '30 ngày qua'}
+                            </span>
+                            {auditDateFilter !== 'ALL' ? (
+                                <span
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setAuditDateFilter('ALL');
+                                    }}
+                                    className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                    title="Xóa lọc thời gian"
+                                >
+                                    <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                                </span>
+                            ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-[#C4C7C5]" />
+                            )}
+                        </button>
+
+                        {openFilterDropdown === 'date' && (
+                            <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl z-50 py-1.5 text-[12.5px] select-none text-gray-800 dark:text-slate-200">
+                                {[
+                                    { key: 'ALL', label: 'Mọi lúc' },
+                                    { key: 'TODAY', label: 'Hôm nay' },
+                                    { key: '7D', label: '7 ngày qua' },
+                                    { key: '30D', label: '30 ngày qua' },
+                                ].map((opt) => (
+                                    <button
+                                        key={opt.key}
+                                        type="button"
+                                        onClick={() => {
+                                            setAuditDateFilter(opt.key);
+                                            setOpenFilterDropdown(null);
+                                        }}
+                                        className={`w-full flex items-center gap-2.5 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                            auditDateFilter === opt.key
+                                                ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100'
+                                                : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                        }`}
+                                    >
+                                        <Clock className="w-3.5 h-3.5 text-gray-400 shrink-0" />
+                                        <span className="flex-1 truncate">{opt.label}</span>
+                                        {auditDateFilter === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+
+                    {(auditActorFilter !== 'ALL' || auditActionFilter !== 'ALL' || auditDateFilter !== 'ALL' || auditSearchQuery.trim() !== '') && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setAuditActorFilter('ALL');
+                                setAuditActionFilter('ALL');
+                                setAuditDateFilter('ALL');
+                                setAuditSearchQuery('');
+                                setOpenFilterDropdown(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-[13px] font-medium text-[#0b57d0] hover:bg-[#e8f0fe] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                        >
+                            Xóa bộ lọc
+                        </button>
+                    )}
                 </div>
             </div>
 
@@ -731,7 +951,7 @@ export default function ActivityPage() {
                                                     <td className="py-2 px-3 text-[#444746] dark:text-slate-400 font-normal">
                                                         <span
                                                             className="truncate block text-[11.5px]"
-                                                            title={`${item.actionText}${item.timestamp ? ` • ${item.timestamp}` : ''}`}
+                                                            title={`${item.actionText}${item.fullTimestamp ? ` • ${item.fullTimestamp}` : (item.timestamp ? ` • ${item.timestamp}` : '')}`}
                                                         >
                                                             {item.actionText}
                                                             {item.timestamp && ` • ${item.timestamp}`}
@@ -773,7 +993,7 @@ export default function ActivityPage() {
                                                                 className="items-center gap-0.5 transition-opacity hidden group-hover:flex"
                                                                 onClick={(e) => e.stopPropagation()}
                                                             >
-                                                                {item.fileId && (
+                                                                {item.fileId && item.actionType !== 'DELETE' && (
                                                                     <button
                                                                         type="button"
                                                                         onClick={() => handleDownloadFile(item.fileId!, item.name)}

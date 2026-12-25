@@ -138,14 +138,6 @@ export default function NotificationDropdown() {
                                 File mới ({liveNotifs.length})
                             </button>
                         </div>
-
-                        <button
-                            onClick={fetchRequests}
-                            className="p-1 text-gray-400 dark:text-slate-500 hover:text-gray-600 dark:hover:text-slate-300 rounded transition cursor-pointer"
-                            title="Làm mới"
-                        >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                        </button>
                     </div>
 
                     {/* Content */}

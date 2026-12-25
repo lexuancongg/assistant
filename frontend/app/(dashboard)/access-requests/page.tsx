@@ -29,7 +29,7 @@ function getFileTypeConfig(extOrType: string, isFolder = false) {
 
     const ext = (extOrType || '').toLowerCase().replace(/^\./, '');
 
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
         return {
             icon: FileSpreadsheet,
             color: 'text-[#0f9d58]',
@@ -113,8 +113,18 @@ function AccessRequestsContent() {
                 setOpenMenuId(null);
             }
         };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setOpenMenuId(null);
+                setShowDetailDrawer(false);
+            }
+        };
         window.addEventListener('mousedown', handleOutsideClick);
-        return () => window.removeEventListener('mousedown', handleOutsideClick);
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.removeEventListener('mousedown', handleOutsideClick);
+            window.removeEventListener('keydown', handleKeyDown);
+        };
     }, []);
 
     useEffect(() => {
@@ -216,7 +226,6 @@ function AccessRequestsContent() {
             await accessRequestService.approveRequest(request.id);
             toast.success(`Đã phê duyệt cho ${request.requesterName}`);
             await loadRequests();
-            window.dispatchEvent(new CustomEvent('new_ws_notification'));
             if (selectedRequest?.id === request.id) {
                 setSelectedRequest((prev) => (prev ? { ...prev, status: 'APPROVED' } : null));
             }
@@ -236,7 +245,6 @@ function AccessRequestsContent() {
             await accessRequestService.rejectRequest(request.id);
             toast.success(`Đã từ chối yêu cầu của ${request.requesterName}`);
             await loadRequests();
-            window.dispatchEvent(new CustomEvent('new_ws_notification'));
             if (selectedRequest?.id === request.id) {
                 setSelectedRequest((prev) => (prev ? { ...prev, status: 'REJECTED' } : null));
             }
@@ -349,14 +357,24 @@ function AccessRequestsContent() {
                         </div>
                     )}
                     <div className="relative">
-                        <Search className="w-3.5 h-3.5 text-[#747775] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <Search className="w-3.5 h-3.5 text-[#747775] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                             type="text"
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
                             placeholder="Tìm theo tên hoặc người gửi..."
-                            className="h-8 pl-8 pr-3 rounded-full border border-[#E0E0E0] dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[12px] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] outline-none focus:border-[#0B57D0] w-48 sm:w-56"
+                            className="h-8 pl-8 pr-7 rounded-full border border-[#E0E0E0] dark:border-neutral-700 bg-white dark:bg-neutral-900 text-[12px] text-[#1F1F1F] dark:text-[#E3E3E3] placeholder:text-[#747775] outline-none focus:border-[#0B57D0] w-48 sm:w-56"
                         />
+                        {searchTerm && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchTerm('')}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#747775] hover:text-[#1F1F1F] cursor-pointer"
+                                title="Xóa từ khóa"
+                            >
+                                <X className="w-3.5 h-3.5" />
+                            </button>
+                        )}
                     </div>
                 </div>
             </div>

@@ -31,7 +31,8 @@ import {
     Star,
     ChevronRight,
     Eye,
-    History
+    History,
+    Search,
 } from 'lucide-react';
 import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { TrashItemDto } from '@/services/files/fileManagementService';
@@ -46,7 +47,7 @@ import UserAvatar from '@/components/common/UserAvatar';
 function getFileTypeConfig(extOrType: string) {
     const ext = (extOrType || '').toLowerCase().replace(/^\./, '');
 
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
         return {
             icon: FileSpreadsheet,
             color: 'text-emerald-700 dark:text-emerald-400',
@@ -214,6 +215,7 @@ export default function TrashPage() {
     const [detailActiveTab, setDetailActiveTab] = useState<'details' | 'activity'>('details');
 
     // Filter states
+    const [searchQuery, setSearchQuery] = useState<string>('');
     const [filterType, setFilterType] = useState<string>('all');
     const [filterDate, setFilterDate] = useState<string>('all');
     const [filterSource, setFilterSource] = useState<string>('all');
@@ -239,6 +241,10 @@ export default function TrashPage() {
 
     useEffect(() => {
         if (typeof window !== 'undefined') {
+            const savedView = window.localStorage.getItem('trash_view_mode');
+            if (savedView === 'list' || savedView === 'grid') {
+                setViewMode(savedView);
+            }
             const stored = window.localStorage.getItem('user') || window.sessionStorage.getItem('user');
             if (stored) {
                 try {
@@ -301,10 +307,20 @@ export default function TrashPage() {
         loadTrash();
     }, []);
 
+    const handleChangeViewMode = (mode: 'list' | 'grid') => {
+        setViewMode(mode);
+        try {
+            localStorage.setItem('trash_view_mode', mode);
+        } catch {}
+    };
+
     const isItemOwnedByMe = (item: TrashItemDto) => {
         if (!currentUser) return false;
+        const curEmail = (currentUser.email || '').trim().toLowerCase();
+        const itemEmail = (item.uploadedByEmail || '').trim().toLowerCase();
+        if (curEmail && itemEmail && curEmail === itemEmail) return true;
         const ownerStr = (item.owner || '').trim().toLowerCase();
-        if (ownerStr === 'tôi') return true;
+        if (ownerStr === 'tôi' || ownerStr === 'me') return true;
         if (currentUser.name && (ownerStr === currentUser.name.trim().toLowerCase() || item.deletedBy?.trim().toLowerCase() === currentUser.name.trim().toLowerCase())) {
             return true;
         }
@@ -318,9 +334,14 @@ export default function TrashPage() {
         const sevenDaysAgo = now.getTime() - 7 * 86400000;
         const thirtyDaysAgo = now.getTime() - 30 * 86400000;
         const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+        const q = searchQuery.trim().toLowerCase();
 
         return trashItems
             .filter((item) => {
+                if (q) {
+                    const hay = `${item.name} ${item.folderName || ''} ${item.originalLocation || ''} ${item.owner || ''}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
                 // Filter by type
                 if (filterType !== 'all') {
                     const config = getFileTypeConfig(item.fileType);
@@ -357,7 +378,7 @@ export default function TrashPage() {
                 const dateB = parseTrashDateObj(b.deletedAt)?.getTime() || 0;
                 return sortOrder === 'desc' ? dateB - dateA : dateA - dateB;
             });
-    }, [trashItems, filterType, filterDate, filterSource, sortOrder, currentUser]);
+    }, [trashItems, searchQuery, filterType, filterDate, filterSource, sortOrder, currentUser]);
 
     // Grouping by Date (Hôm nay / Trước đó) matching Google Drive
     const groupedItems = useMemo(() => {
@@ -429,6 +450,7 @@ export default function TrashPage() {
         try {
             await fileManagementService.restore(id);
             toast.success('Đã khôi phục file thành công!');
+            window.dispatchEvent(new CustomEvent('folder_tree_updated'));
             await loadTrash(true);
             if (detailFileId === id) {
                 setDetailFileId(null);
@@ -456,6 +478,7 @@ export default function TrashPage() {
         try {
             await fileManagementService.restoreBatch(ids);
             toast.success(`Đã khôi phục thành công ${ids.length} file!`);
+            window.dispatchEvent(new CustomEvent('folder_tree_updated'));
             await loadTrash(true);
             setSelectedIds(new Set());
         } catch (err: any) {
@@ -547,7 +570,7 @@ export default function TrashPage() {
                     <div className="flex items-center border border-gray-300 dark:border-slate-700 rounded-full p-0.5 bg-white dark:bg-slate-900 shadow-2xs h-8">
                         <button
                             type="button"
-                            onClick={() => setViewMode('list')}
+                            onClick={() => handleChangeViewMode('list')}
                             className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] transition cursor-pointer ${
                                 viewMode === 'list'
                                     ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
@@ -560,7 +583,7 @@ export default function TrashPage() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => setViewMode('grid')}
+                            onClick={() => handleChangeViewMode('grid')}
                             className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] transition cursor-pointer ${
                                 viewMode === 'grid'
                                     ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
@@ -590,47 +613,83 @@ export default function TrashPage() {
             </div>
 
             {/* ── FILTER CHIPS ROW ── */}
-            <div ref={dropdownRef} className="px-6 py-2 shrink-0 flex items-center gap-2 relative">
+            <div ref={dropdownRef} className="px-6 py-2 shrink-0 flex flex-wrap items-center gap-2 relative">
+                {/* Quick Search */}
+                <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#5f6368] dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Tìm tên tệp, vị trí gốc..."
+                        className="h-[34px] pl-8 pr-7 w-52 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[13px] font-normal text-[#1f1f1f] dark:text-slate-200 placeholder:text-[#5f6368] focus:outline-none focus:border-[#0b57d0] focus:bg-white transition-colors"
+                        aria-label="Tìm kiếm trong thùng rác"
+                    />
+                    {searchQuery && (
+                        <button
+                            type="button"
+                            onClick={() => setSearchQuery('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                            title="Xóa từ khóa"
+                        >
+                            <X className="w-3.5 h-3.5" />
+                        </button>
+                    )}
+                </div>
+
                 {/* 1. Loại ▾ */}
                 <div className="relative">
                     <button
                         type="button"
                         onClick={() => setOpenDropdown(openDropdown === 'type' ? null : 'type')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                             filterType !== 'all'
-                                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                                : 'border-[#747775]/40 hover:bg-[#F0F4F9]/60 dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300'
+                                ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30'
+                                : 'border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300 bg-white dark:bg-[#1E1F20]'
                         }`}
                     >
                         <span>
                             {filterType === 'all'
                                 ? 'Loại'
                                 : filterType === 'docs'
-                                ? 'Tài liệu'
+                                ? 'Tài liệu Word'
                                 : filterType === 'sheets'
-                                ? 'Bảng tính'
+                                ? 'Bảng tính Excel'
                                 : filterType === 'slides'
-                                ? 'Bản trình bày'
+                                ? 'Bài trình chiếu'
                                 : filterType === 'pdfs'
-                                ? 'PDF'
+                                ? 'Tài liệu PDF'
                                 : filterType === 'images'
                                 ? 'Hình ảnh'
                                 : filterType === 'videos'
                                 ? 'Video'
                                 : 'Loại'}
                         </span>
-                        <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                        {filterType !== 'all' ? (
+                            <span
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setFilterType('all');
+                                }}
+                                className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                title="Xóa lọc loại tệp"
+                            >
+                                <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                            </span>
+                        ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                        )}
                     </button>
 
                     {openDropdown === 'type' && (
-                        <div className="absolute left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                        <div className="absolute left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
-                                { key: 'all', label: 'Tất cả' },
-                                { key: 'docs', label: 'Tài liệu (Docs)' },
-                                { key: 'sheets', label: 'Bảng tính (Sheets)' },
-                                { key: 'slides', label: 'Bản trình bày' },
-                                { key: 'pdfs', label: 'Tệp PDF' },
-                                { key: 'images', label: 'Ảnh & hình ảnh' },
+                                { key: 'all', label: 'Tất cả loại tệp' },
+                                { key: 'docs', label: 'Tài liệu Word' },
+                                { key: 'sheets', label: 'Bảng tính Excel' },
+                                { key: 'slides', label: 'Bài trình chiếu' },
+                                { key: 'pdfs', label: 'Tài liệu PDF' },
+                                { key: 'images', label: 'Hình ảnh' },
                                 { key: 'videos', label: 'Video' },
                             ].map((opt) => (
                                 <button
@@ -641,7 +700,7 @@ export default function TrashPage() {
                                         setOpenDropdown(null);
                                     }}
                                     className={`w-full text-left px-3.5 py-1.5 font-normal flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer ${
-                                        filterType === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                        filterType === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <span>{opt.label}</span>
@@ -652,20 +711,20 @@ export default function TrashPage() {
                     )}
                 </div>
 
-                {/* 2. Lần sửa đổi gần đây nhất ▾ */}
+                {/* 2. Ngày xóa ▾ */}
                 <div className="relative">
                     <button
                         type="button"
                         onClick={() => setOpenDropdown(openDropdown === 'date' ? null : 'date')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                             filterDate !== 'all'
-                                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                                : 'border-[#747775]/40 hover:bg-[#F0F4F9]/60 dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300'
+                                ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30'
+                                : 'border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300 bg-white dark:bg-[#1E1F20]'
                         }`}
                     >
                         <span>
                             {filterDate === 'all'
-                                ? 'Lần sửa đổi gần đây nhất'
+                                ? 'Ngày xóa'
                                 : filterDate === 'today'
                                 ? 'Hôm nay'
                                 : filterDate === '7days'
@@ -673,20 +732,33 @@ export default function TrashPage() {
                                 : filterDate === '30days'
                                 ? '30 ngày qua'
                                 : filterDate === 'thisyear'
-                                ? `Năm nay (${new Date().getFullYear()})`
-                                : 'Lần sửa đổi gần đây nhất'}
+                                ? 'Năm nay'
+                                : 'Ngày xóa'}
                         </span>
-                        <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                        {filterDate !== 'all' ? (
+                            <span
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setFilterDate('all');
+                                }}
+                                className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                title="Xóa lọc ngày xóa"
+                            >
+                                <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                            </span>
+                        ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                        )}
                     </button>
 
                     {openDropdown === 'date' && (
-                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
-                                { key: 'all', label: 'Tất cả thời gian' },
+                                { key: 'all', label: 'Mọi lúc' },
                                 { key: 'today', label: 'Hôm nay' },
                                 { key: '7days', label: '7 ngày qua' },
                                 { key: '30days', label: '30 ngày qua' },
-                                { key: 'thisyear', label: `Năm nay (${new Date().getFullYear()})` },
+                                { key: 'thisyear', label: 'Năm nay' },
                             ].map((opt) => (
                                 <button
                                     key={opt.key}
@@ -696,7 +768,7 @@ export default function TrashPage() {
                                         setOpenDropdown(null);
                                     }}
                                     className={`w-full text-left px-3.5 py-1.5 font-normal flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer ${
-                                        filterDate === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                        filterDate === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <span>{opt.label}</span>
@@ -712,10 +784,10 @@ export default function TrashPage() {
                     <button
                         type="button"
                         onClick={() => setOpenDropdown(openDropdown === 'source' ? null : 'source')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[12px] font-normal transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition cursor-pointer ${
                             filterSource !== 'all'
-                                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                                : 'border-[#747775]/40 hover:bg-[#F0F4F9]/60 dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300'
+                                ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30'
+                                : 'border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[#444746] dark:text-slate-300 bg-white dark:bg-[#1E1F20]'
                         }`}
                     >
                         <span>
@@ -725,11 +797,24 @@ export default function TrashPage() {
                                 ? 'Kho dữ liệu'
                                 : 'Được chia sẻ với tôi'}
                         </span>
-                        <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                        {filterSource !== 'all' ? (
+                            <span
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setFilterSource('all');
+                                }}
+                                className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                title="Xóa lọc nguồn"
+                            >
+                                <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                            </span>
+                        ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-slate-400" />
+                        )}
                     </button>
 
                     {openDropdown === 'source' && (
-                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xl py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
+                        <div className="absolute left-0 mt-1 w-48 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg py-1.5 z-30 text-[12.5px] animate-in fade-in zoom-in-95 duration-100 select-none text-gray-800 dark:text-slate-200">
                             {[
                                 { key: 'all', label: 'Tất cả nguồn' },
                                 { key: 'mydrive', label: 'Kho dữ liệu' },
@@ -743,7 +828,7 @@ export default function TrashPage() {
                                         setOpenDropdown(null);
                                     }}
                                     className={`w-full text-left px-3.5 py-1.5 font-normal flex items-center justify-between hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer ${
-                                        filterSource === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100' : 'text-gray-700 dark:text-slate-200'
+                                        filterSource === opt.key ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium' : 'text-gray-700 dark:text-slate-200'
                                     }`}
                                 >
                                     <span>{opt.label}</span>
@@ -755,15 +840,16 @@ export default function TrashPage() {
                 </div>
 
                 {/* Reset filters if any active */}
-                {(filterType !== 'all' || filterDate !== 'all' || filterSource !== 'all') && (
+                {(searchQuery.trim() !== '' || filterType !== 'all' || filterDate !== 'all' || filterSource !== 'all') && (
                     <button
                         type="button"
                         onClick={() => {
+                            setSearchQuery('');
                             setFilterType('all');
                             setFilterDate('all');
                             setFilterSource('all');
                         }}
-                        className="text-[11.5px] font-medium text-blue-600 hover:text-blue-800 dark:text-blue-400 ml-1 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg text-[13px] font-medium text-[#0b57d0] hover:bg-[#e8f0fe] dark:hover:bg-slate-800 transition-colors cursor-pointer"
                     >
                         Xóa bộ lọc
                     </button>
@@ -866,7 +952,9 @@ export default function TrashPage() {
                         <div className="py-24 flex flex-col items-center justify-center text-center select-none">
                             <Trash2 className="w-7 h-7 text-[#747775] dark:text-slate-400 stroke-[1.5] mb-2.5" />
                             <p className="text-[13px] font-normal text-[#444746] dark:text-slate-400">
-                                Thùng rác trống
+                                {trashItems.length === 0
+                                    ? 'Thùng rác trống'
+                                    : 'Không tìm thấy tệp nào phù hợp với bộ lọc'}
                             </p>
                         </div>
                     ) : viewMode === 'list' ? (
@@ -1149,7 +1237,7 @@ export default function TrashPage() {
                                             <div>
                                                 <p className="text-[11px] text-[#444746] dark:text-slate-400 font-medium">Loại</p>
                                                 <p className="text-[12px] font-normal text-[#1F1F1F] dark:text-slate-200 mt-0.5 uppercase">
-                                                    {effectiveDetailItem.fileType || 'DOCX'}
+                                                    {effectiveDetailItem.fileType || 'Không rõ'}
                                                 </p>
                                             </div>
 
@@ -1242,7 +1330,7 @@ export default function TrashPage() {
                                 type="button"
                                 disabled={isBulkProcessing}
                                 onClick={confirmPermanentDelete}
-                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] rounded-full transition cursor-pointer disabled:opacity-50"
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-red-600 hover:bg-red-700 rounded-full transition cursor-pointer disabled:opacity-50"
                             >
                                 {isBulkProcessing ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
                             </button>
@@ -1265,17 +1353,19 @@ export default function TrashPage() {
                         <div className="flex items-center justify-end gap-2">
                             <button
                                 type="button"
+                                disabled={isBulkProcessing}
                                 onClick={() => setShowEmptyTrashModal(false)}
-                                className="px-5 py-2 text-[14px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#0B57D0]/10 dark:hover:bg-blue-950/40 rounded-full transition cursor-pointer"
+                                className="px-5 py-2 text-[14px] font-normal text-[#0B57D0] dark:text-[#A8C7FA] hover:bg-[#0B57D0]/10 dark:hover:bg-blue-950/40 rounded-full transition cursor-pointer disabled:opacity-50"
                             >
                                 Hủy
                             </button>
                             <button
                                 type="button"
+                                disabled={isBulkProcessing}
                                 onClick={handleEmptyTrash}
-                                className="px-5 py-2 text-[14px] font-normal text-white bg-[#0B57D0] hover:bg-[#0842A0] rounded-full transition cursor-pointer"
+                                className="px-5 py-2 text-[14px] font-normal text-white bg-red-600 hover:bg-red-700 rounded-full transition cursor-pointer disabled:opacity-50"
                             >
-                                Dọn sạch thùng rác
+                                {isBulkProcessing ? 'Đang xóa...' : 'Dọn sạch thùng rác'}
                             </button>
                         </div>
                     </div>

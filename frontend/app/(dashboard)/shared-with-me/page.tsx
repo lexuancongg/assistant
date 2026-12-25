@@ -32,6 +32,8 @@ import {
     Link2,
     SlidersHorizontal,
     ChevronRight,
+    ChevronDown,
+    Search,
     ArrowDown,
     ArrowUp,
 } from 'lucide-react';
@@ -40,6 +42,8 @@ import { usePageBreadcrumb } from '@/lib/breadcrumb-context';
 import fileManagementService, { FileItemDto } from '@/services/files/fileManagementService';
 import folderService from '@/services/folder/folderService';
 import ShareModal from '@/components/files/permissions/ShareModal';
+import OnlyOfficeEditorModal from '@/components/files/OnlyOfficeEditorModal';
+import { recordFileOpened } from '@/utils/fileOpenedTracker';
 import apiClient, { API_ROOT, normalizeUrl } from '@/utils/api/apiClientFixed';
 import FileThumbnailPreview from '@/components/files/FileThumbnailPreview';
 import UserAvatar from '@/components/common/UserAvatar';
@@ -78,7 +82,7 @@ function getFileTypeConfig(extOrType: string, isFolder = false) {
 
     const ext = (extOrType || '').toLowerCase().replace(/^\./, '');
 
-    if (['xlsx', 'xls', 'csv'].includes(ext)) {
+    if (['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
         return {
             icon: FileSpreadsheet,
             color: 'text-[#0f9d58] dark:text-emerald-400',
@@ -249,6 +253,10 @@ function SharedWithMeContent() {
     const [sortField, setSortField] = useState<'date' | 'name'>('date');
     const [folderBreadcrumbs, setFolderBreadcrumbs] = useState<{ id: string | number; name: string }[]>([]);
     const [currentUserEmail, setCurrentUserEmail] = useState('');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [filterType, setFilterType] = useState<string>('all');
+    const [openTypeDropdown, setOpenTypeDropdown] = useState(false);
+    const [onlyOfficeModalFile, setOnlyOfficeModalFile] = useState<any | null>(null);
     const [shareTarget, setShareTarget] = useState<{
         isOpen: boolean;
         fileId?: string | number;
@@ -256,6 +264,21 @@ function SharedWithMeContent() {
         folderId?: string | number;
         folderName?: string;
     }>({ isOpen: false });
+
+    // Restore persisted viewMode
+    useEffect(() => {
+        try {
+            const saved = localStorage.getItem('shared_view_mode');
+            if (saved === 'list' || saved === 'grid') setViewMode(saved);
+        } catch {}
+    }, []);
+
+    const handleChangeViewMode = (mode: 'list' | 'grid') => {
+        setViewMode(mode);
+        try {
+            localStorage.setItem('shared_view_mode', mode);
+        } catch {}
+    };
 
     // Context Menu State
     const [contextMenu, setContextMenu] = useState<{
@@ -311,21 +334,25 @@ function SharedWithMeContent() {
                 folderBreadcrumbs.length > 0 ? folderBreadcrumbs[folderBreadcrumbs.length - 1].id : null;
 
             const parseTimestamp = (dateStr?: string) => {
-                if (!dateStr) return Date.now();
+                if (!dateStr) return 0;
                 try {
-                    if (dateStr.includes('/')) {
-                        const parts = dateStr.split(' ')[0].split('/');
+                    const dm = dateStr.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:[\sT](\d{1,2}):(\d{1,2}))?/);
+                    if (dm) {
+                        const h = dm[4] ? parseInt(dm[4], 10) : 0;
+                        const min = dm[5] ? parseInt(dm[5], 10) : 0;
                         const t = new Date(
-                            parseInt(parts[2], 10),
-                            parseInt(parts[1], 10) - 1,
-                            parseInt(parts[0], 10)
+                            parseInt(dm[3], 10),
+                            parseInt(dm[2], 10) - 1,
+                            parseInt(dm[1], 10),
+                            h,
+                            min
                         ).getTime();
-                        return isNaN(t) ? Date.now() : t;
+                        return isNaN(t) ? 0 : t;
                     }
                     const t = new Date(dateStr).getTime();
-                    return isNaN(t) ? Date.now() : t;
+                    return isNaN(t) ? 0 : t;
                 } catch {
-                    return Date.now();
+                    return 0;
                 }
             };
 
@@ -347,8 +374,9 @@ function SharedWithMeContent() {
                 const findNode = (nodes: any[], idStr: string): any | null => {
                     for (const n of nodes || []) {
                         if (String(n.id) === idStr) return n;
-                        if (n.children) {
-                            const found = findNode(n.children, idStr);
+                        const subs = n.children || n.subForders || [];
+                        if (subs.length > 0) {
+                            const found = findNode(subs, idStr);
                             if (found) return found;
                         }
                     }
@@ -356,7 +384,7 @@ function SharedWithMeContent() {
                 };
 
                 const currentFolderNode = findNode(treeNodes, String(activeFolderId));
-                const childFolders: any[] = currentFolderNode?.children || [];
+                const childFolders: any[] = currentFolderNode?.children || currentFolderNode?.subForders || [];
                 mappedFolders = childFolders.map((fld) => {
                     const dateVal = fld.updatedAt || fld.createdAt;
                     return {
@@ -469,12 +497,18 @@ function SharedWithMeContent() {
         loadSharedData();
     }, [folderBreadcrumbs]);
 
-    // Close context menu on global click or Escape
+    // Close context menu & dropdown on global click or Escape
     useEffect(() => {
-        const handleClick = () => setContextMenu(null);
+        const handleClick = (e: MouseEvent) => {
+            setContextMenu(null);
+            if (!(e.target as HTMLElement).closest('.shared-filter-dropdown')) {
+                setOpenTypeDropdown(false);
+            }
+        };
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
                 setContextMenu(null);
+                setOpenTypeDropdown(false);
             }
         };
         window.addEventListener('click', handleClick);
@@ -497,14 +531,44 @@ function SharedWithMeContent() {
         }
     };
 
-    // Handle Double Click (Open Folder inside /shared-with-me or Open File Preview)
-    const handleItemDoubleClick = (item: SharedItem) => {
+    // Handle Double Click (Open Folder inside /shared-with-me or Open File directly)
+    const handleItemDoubleClick = async (item: SharedItem) => {
+        setContextMenu(null);
         if (item.isFolder) {
             setFolderBreadcrumbs((prev) => [...prev, { id: item.id, name: item.name }]);
-        } else {
+            return;
+        }
+        recordFileOpened(item.id);
+        const ext = (item.fileType || item.name.split('.').pop() || '').toLowerCase().replace(/^\./, '');
+        if (['xlsx', 'xls', 'xlsm'].includes(ext)) {
+            setOnlyOfficeModalFile({ id: item.id, name: item.name, fileType: ext });
+            return;
+        }
+        try {
+            const previewData = await fileManagementService.getPreviewUrl(item.id);
+            const targetUrl = previewData?.url;
+            if (!targetUrl) {
+                router.push(`/files?fileId=${item.id}&fileName=${encodeURIComponent(item.name)}`);
+                return;
+            }
+            const isLocal = targetUrl.includes('localhost') || targetUrl.includes('127.0.0.1') || targetUrl.startsWith('/');
+            const isImage = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'].includes(ext);
+            if (!isLocal) {
+                if (isImage) {
+                    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+                } else {
+                    window.open(`https://docs.google.com/viewer?url=${encodeURIComponent(targetUrl)}`, '_blank', 'noopener,noreferrer');
+                }
+                return;
+            }
+            if (['docx', 'doc', 'pptx', 'ppt', 'csv', 'odt', 'ods', 'odp'].includes(ext)) {
+                setOnlyOfficeModalFile({ id: item.id, name: item.name, fileType: ext });
+                return;
+            }
+            router.push(`/files?fileId=${item.id}&fileName=${encodeURIComponent(item.name)}`);
+        } catch {
             router.push(`/files?fileId=${item.id}&fileName=${encodeURIComponent(item.name)}`);
         }
-        setContextMenu(null);
     };
 
     // Open Context Menu on Right Click or Toolbar Button
@@ -557,17 +621,41 @@ function SharedWithMeContent() {
         toast.success(`Đã gỡ bỏ "${target.name}" khỏi danh sách được chia sẻ với bạn.`);
     };
 
-    // Handle Ask Gemini
+    // Handle Ask Gemini (hỗ trợ cả chọn 1 hoặc nhiều tệp)
     const handleAskGemini = (targetItem?: SharedItem) => {
-        const target = targetItem || selectedItem;
-        if (!target) return;
-
-        if (target.isFolder) {
-            router.push(`/ai?folderId=${target.id}&folderName=${encodeURIComponent(target.name)}`);
-        } else {
-            router.push(`/ai?fileId=${target.id}&fileName=${encodeURIComponent(target.name)}`);
-        }
         setContextMenu(null);
+        if (targetItem) {
+            if (targetItem.isFolder) {
+                router.push(`/ai?folderId=${targetItem.id}&folderName=${encodeURIComponent(targetItem.name)}`);
+            } else {
+                router.push(`/ai?fileId=${targetItem.id}&fileName=${encodeURIComponent(targetItem.name)}`);
+            }
+            return;
+        }
+        const selectedObjects = selectedIds
+            .map((key) => items.find((i) => getItemKey(i) === key))
+            .filter((x): x is SharedItem => Boolean(x));
+        if (selectedObjects.length === 0) return;
+
+        if (selectedObjects.length === 1) {
+            const first = selectedObjects[0];
+            if (first.isFolder) {
+                router.push(`/ai?folderId=${first.id}&folderName=${encodeURIComponent(first.name)}`);
+            } else {
+                router.push(`/ai?fileId=${first.id}&fileName=${encodeURIComponent(first.name)}`);
+            }
+            return;
+        }
+
+        const fileItems = selectedObjects.filter((i) => !i.isFolder);
+        if (fileItems.length > 0) {
+            const idsParam = fileItems.map((f) => f.id).join(',');
+            const namesParam = fileItems.map((f) => f.name).join(', ');
+            router.push(`/ai?fileId=${fileItems[0].id}&fileIds=${encodeURIComponent(idsParam)}&fileName=${encodeURIComponent(namesParam)}`);
+        } else {
+            const firstFolder = selectedObjects[0];
+            router.push(`/ai?folderId=${firstFolder.id}&folderName=${encodeURIComponent(firstFolder.name)}`);
+        }
     };
 
     // Handle Download
@@ -628,24 +716,47 @@ function SharedWithMeContent() {
         }
     };
 
-    // Sort items
+    // Filter & Sort items
     const sortedItems = useMemo(() => {
-        return [...items].sort((a, b) => {
+        const q = searchQuery.trim().toLowerCase();
+        const filtered = items.filter((item) => {
+            if (q) {
+                const hay = `${item.name} ${item.sharedByEmail} ${item.sharedByName || ''}`.toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            if (filterType !== 'all') {
+                if (filterType === 'folder') return Boolean(item.isFolder);
+                if (item.isFolder) return false;
+                const ext = (item.fileType || item.name.split('.').pop() || '').toLowerCase().replace(/^\./, '');
+                if (filterType === 'pdf') return ext === 'pdf';
+                if (filterType === 'document') return ['docx', 'doc', 'rtf', 'odt'].includes(ext);
+                if (filterType === 'spreadsheet') return ['xlsx', 'xls', 'xlsm', 'csv'].includes(ext);
+                if (filterType === 'presentation') return ['pptx', 'ppt'].includes(ext);
+                if (filterType === 'photo') return ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp'].includes(ext);
+                if (filterType === 'markdown') return ['md', 'markdown', 'txt'].includes(ext);
+            }
+            return true;
+        });
+
+        return [...filtered].sort((a, b) => {
             if (sortField === 'name') {
                 return sortDirection === 'asc'
-                    ? a.name.localeCompare(b.name, 'vi')
-                    : b.name.localeCompare(a.name, 'vi');
+                    ? a.name.localeCompare(b.name, 'vi', { numeric: true, sensitivity: 'base' })
+                    : b.name.localeCompare(a.name, 'vi', { numeric: true, sensitivity: 'base' });
             }
             return sortDirection === 'desc'
                 ? b.sharedTimestamp - a.sharedTimestamp
                 : a.sharedTimestamp - b.sharedTimestamp;
         });
-    }, [items, sortDirection, sortField]);
+    }, [items, searchQuery, filterType, sortDirection, sortField]);
 
-    // Group sorted items into section headers (flat Google Drive style)
+    // Group sorted items into section headers (chỉ nhóm theo ngày khi xếp theo ngày ở cấp gốc)
     const groupedItems = useMemo(() => {
         if (folderBreadcrumbs.length > 0) {
             return { 'Nội dung thư mục': sortedItems };
+        }
+        if (sortField === 'name') {
+            return { 'Sắp xếp theo tên': sortedItems };
         }
         const groups: { [key: string]: SharedItem[] } = {};
         sortedItems.forEach((item) => {
@@ -654,7 +765,7 @@ function SharedWithMeContent() {
             groups[g].push(item);
         });
         return groups;
-    }, [sortedItems, folderBreadcrumbs]);
+    }, [sortedItems, folderBreadcrumbs, sortField]);
 
     return (
         <div className="flex flex-col h-[calc(100vh-56px)] bg-white dark:bg-slate-900 font-sans select-none overflow-hidden">
@@ -704,7 +815,7 @@ function SharedWithMeContent() {
                     <div className="flex items-center border border-gray-300 dark:border-slate-700 rounded-full p-0.5 bg-white dark:bg-slate-900 shadow-2xs h-7">
                         <button
                             type="button"
-                            onClick={() => setViewMode('list')}
+                            onClick={() => handleChangeViewMode('list')}
                             className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] transition cursor-pointer ${
                                 viewMode === 'list'
                                     ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
@@ -717,7 +828,7 @@ function SharedWithMeContent() {
                         </button>
                         <button
                             type="button"
-                            onClick={() => setViewMode('grid')}
+                            onClick={() => handleChangeViewMode('grid')}
                             className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] transition cursor-pointer ${
                                 viewMode === 'grid'
                                     ? 'bg-[#c2e7ff] text-[#001d35] dark:bg-[#004a77] dark:text-[#c2e7ff] font-medium'
@@ -744,6 +855,116 @@ function SharedWithMeContent() {
                         <Info className="w-4 h-4" />
                     </button>
                 </div>
+            </div>
+
+            {/* ── ROW 1.5: SEARCH & TYPE FILTER BAR ── */}
+            <div className="px-4 sm:px-6 pb-2 flex flex-wrap items-center gap-2 shrink-0">
+                <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#5f6368] dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Tìm tên tệp, người chia sẻ..."
+                        className="h-[34px] pl-8 pr-7 w-56 rounded-lg border border-[#747775]/40 dark:border-slate-700 bg-white dark:bg-[#1E1F20] hover:bg-[#F2F6FC] dark:hover:bg-slate-800 text-[13px] font-normal text-[#1f1f1f] dark:text-slate-200 placeholder:text-[#5f6368] focus:outline-none focus:border-[#0b57d0] focus:bg-white transition-colors"
+                        aria-label="Tìm kiếm mục được chia sẻ"
+                    />
+                    {searchQuery && (
+                        <button
+                            type="button"
+                            onClick={() => setSearchQuery('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                            title="Xóa từ khóa"
+                        >
+                            <X className="w-3.5 h-3.5" />
+                        </button>
+                    )}
+                </div>
+
+                <div className="relative shared-filter-dropdown">
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenTypeDropdown((prev) => !prev);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[13px] font-normal transition-all cursor-pointer select-none ${
+                            filterType !== 'all'
+                                ? 'bg-[#C2E7FF] dark:bg-[#004A77] text-[#001D35] dark:text-[#C2E7FF] border-[#001D35]/30 shadow-2xs'
+                                : 'bg-white dark:bg-[#1E1F20] text-[#444746] dark:text-[#C4C7C5] border-[#747775]/40 hover:bg-[#F2F6FC] dark:hover:bg-slate-800'
+                        }`}
+                    >
+                        <span>
+                            {filterType === 'all' && 'Loại'}
+                            {filterType === 'folder' && 'Thư mục'}
+                            {filterType === 'pdf' && 'Tài liệu PDF'}
+                            {filterType === 'document' && 'Tài liệu Word'}
+                            {filterType === 'spreadsheet' && 'Bảng tính Excel'}
+                            {filterType === 'presentation' && 'Bài trình chiếu'}
+                            {filterType === 'photo' && 'Hình ảnh'}
+                            {filterType === 'markdown' && 'Văn bản & Markdown'}
+                        </span>
+                        {filterType !== 'all' ? (
+                            <span
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setFilterType('all');
+                                }}
+                                className="p-0.5 hover:bg-blue-200 dark:hover:bg-blue-800/60 rounded-full transition-colors ml-0.5"
+                                title="Xóa lọc loại"
+                            >
+                                <X className="w-3 h-3 text-[#001D35] dark:text-[#C2E7FF]" />
+                            </span>
+                        ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#444746] dark:text-[#C4C7C5]" />
+                        )}
+                    </button>
+
+                    {openTypeDropdown && (
+                        <div className="absolute top-full left-0 mt-1 w-52 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl shadow-lg z-50 py-1.5 text-[12.5px] select-none text-gray-800 dark:text-slate-200">
+                            {[
+                                { key: 'all', label: 'Tất cả loại' },
+                                { key: 'folder', label: 'Thư mục' },
+                                { key: 'pdf', label: 'Tài liệu PDF' },
+                                { key: 'document', label: 'Tài liệu Word' },
+                                { key: 'spreadsheet', label: 'Bảng tính Excel' },
+                                { key: 'presentation', label: 'Bài trình chiếu' },
+                                { key: 'photo', label: 'Hình ảnh' },
+                                { key: 'markdown', label: 'Văn bản & Markdown' },
+                            ].map((opt) => (
+                                <button
+                                    key={opt.key}
+                                    type="button"
+                                    onClick={() => {
+                                        setFilterType(opt.key);
+                                        setOpenTypeDropdown(false);
+                                    }}
+                                    className={`w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-left font-normal transition cursor-pointer ${
+                                        filterType === opt.key
+                                            ? 'bg-gray-100 dark:bg-slate-800 text-gray-900 dark:text-slate-100 font-medium'
+                                            : 'text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800'
+                                    }`}
+                                >
+                                    <span className="truncate">{opt.label}</span>
+                                    {filterType === opt.key && <Check className="w-3.5 h-3.5 text-[#0b57d0] shrink-0" />}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+                </div>
+
+                {(searchQuery.trim() !== '' || filterType !== 'all') && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setSearchQuery('');
+                            setFilterType('all');
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-[13px] font-medium text-[#0b57d0] hover:bg-[#e8f0fe] dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                        Xóa bộ lọc
+                    </button>
+                )}
             </div>
 
             {/* ── ROW 2: ACTION TOOLBAR (WHEN ITEMS ARE SELECTED) ── */}
@@ -841,12 +1062,14 @@ function SharedWithMeContent() {
                             <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
                             <span className="text-xs">Đang tải danh sách tài liệu từ cơ sở dữ liệu...</span>
                         </div>
-                    ) : items.length === 0 ? (
+                    ) : sortedItems.length === 0 ? (
                         /* Google Drive Basic Empty State */
                         <div className="py-24 flex flex-col items-center justify-center text-center select-none">
                             <Users className="w-7 h-7 text-[#747775] dark:text-slate-400 stroke-[1.5] mb-2.5" />
                             <p className="text-[13px] font-normal text-[#444746] dark:text-slate-400">
-                                Chưa có tệp nào được chia sẻ với bạn
+                                {items.length === 0
+                                    ? 'Chưa có tệp nào được chia sẻ với bạn'
+                                    : 'Không tìm thấy mục nào phù hợp với bộ lọc'}
                             </p>
                         </div>
                     ) : viewMode === 'list' ? (
@@ -864,19 +1087,26 @@ function SharedWithMeContent() {
                                         <th className="py-2 px-3 w-[18%] min-w-0 font-normal">
                                             <button
                                                 type="button"
-                                                onClick={() =>
-                                                    setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'))
-                                                }
+                                                onClick={() => {
+                                                    if (sortField !== 'date') {
+                                                        setSortField('date');
+                                                        setSortDirection('desc');
+                                                    } else {
+                                                        setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+                                                    }
+                                                }}
                                                 className="inline-flex items-center gap-1 hover:text-gray-900 dark:hover:text-white transition cursor-pointer"
                                             >
                                                 <span>Ngày chia sẻ</span>
-                                                <span className="p-0.5 rounded-full bg-[#c2e7ff] text-[#001d35] inline-flex items-center">
-                                                    {sortDirection === 'desc' ? (
-                                                        <ArrowDown className="w-3 h-3 text-[#0b57d0]" />
-                                                    ) : (
-                                                        <ArrowUp className="w-3 h-3 text-[#0b57d0]" />
-                                                    )}
-                                                </span>
+                                                {sortField === 'date' && (
+                                                    <span className="p-0.5 rounded-full bg-[#c2e7ff] text-[#001d35] inline-flex items-center">
+                                                        {sortDirection === 'desc' ? (
+                                                            <ArrowDown className="w-3 h-3 text-[#0b57d0]" />
+                                                        ) : (
+                                                            <ArrowUp className="w-3 h-3 text-[#0b57d0]" />
+                                                        )}
+                                                    </span>
+                                                )}
                                             </button>
                                         </th>
                                         <th className="py-2 pr-3 w-[10%] text-right font-normal">
@@ -1207,19 +1437,30 @@ function SharedWithMeContent() {
                     className="fixed z-50 w-64 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1 text-xs select-none animate-in fade-in zoom-in-95 duration-100 divide-y divide-gray-100 dark:divide-slate-800"
                     onClick={(e) => e.stopPropagation()}
                 >
-                    {/* Block 1: Open, Download, Rename, Copy */}
+                    {/* Block 1: Open, Go to Files, Download, Copy */}
                     <div className="py-1">
                         <button
                             type="button"
                             onClick={() => handleItemDoubleClick(contextMenu.item)}
-                            className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                            className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
                         >
-                            <div className="flex items-center gap-2.5">
-                                <ExternalLink className="w-4 h-4 text-gray-500" />
-                                <span>Mở bằng</span>
-                            </div>
-                            <ChevronRight className="w-3.5 h-3.5 text-gray-400" />
+                            <ExternalLink className="w-4 h-4 text-gray-500" />
+                            <span>{contextMenu.item.isFolder ? 'Mở thư mục' : 'Mở tài liệu'}</span>
                         </button>
+
+                        {!contextMenu.item.isFolder && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    router.push(`/files?fileId=${contextMenu.item.id}&fileName=${encodeURIComponent(contextMenu.item.name)}`);
+                                    setContextMenu(null);
+                                }}
+                                className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                            >
+                                <Folder className="w-4 h-4 text-gray-500" />
+                                <span>Xem trong Kho dữ liệu</span>
+                            </button>
+                        )}
 
                         <button
                             type="button"
@@ -1230,31 +1471,16 @@ function SharedWithMeContent() {
                             <span>Tải xuống</span>
                         </button>
 
-                        <button
-                            type="button"
-                            onClick={() => {
-                                toast('Bạn chỉ có quyền xem nên không thể đổi tên tệp này', { icon: '🔒' });
-                                setContextMenu(null);
-                            }}
-                            className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-400 dark:text-slate-500 cursor-not-allowed select-none"
-                            title="Bạn chỉ có quyền xem nên không thể đổi tên"
-                        >
-                            <div className="flex items-center gap-2.5">
-                                <Edit3 className="w-4 h-4 text-gray-400" />
-                                <span>Đổi tên</span>
-                            </div>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => handleCopyFile(contextMenu.item)}
-                            className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                        >
-                            <div className="flex items-center gap-2.5">
+                        {!contextMenu.item.isFolder && (
+                            <button
+                                type="button"
+                                onClick={() => handleCopyFile(contextMenu.item)}
+                                className="w-full px-3.5 py-1.5 flex items-center gap-2.5 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                            >
                                 <Copy className="w-4 h-4 text-gray-500" />
                                 <span>Tạo bản sao</span>
-                            </div>
-                        </button>
+                            </button>
+                        )}
                     </div>
 
                     {/* Block 2: Hỏi Gemini */}
@@ -1323,19 +1549,8 @@ function SharedWithMeContent() {
                         </button>
                     </div>
 
-                    {/* Block 4: Chuyển vào thùng rác (Disabled) & Gỡ bỏ khỏi danh sách */}
+                    {/* Block 4: Gỡ bỏ khỏi danh sách */}
                     <div className="py-1">
-                        <div
-                            className="w-full px-3.5 py-1.5 flex items-center justify-between text-gray-400 dark:text-slate-500 cursor-not-allowed select-none"
-                            title="Bạn không có quyền chuyển tệp này vào thùng rác vì bạn không phải là chủ sở hữu"
-                        >
-                            <div className="flex items-center gap-2.5">
-                                <Trash2 className="w-4 h-4 text-gray-400" />
-                                <span>Chuyển vào thùng rác</span>
-                            </div>
-                            <span className="text-[10px] text-gray-400 font-mono">Delete</span>
-                        </div>
-
                         <button
                             type="button"
                             onClick={() => handleRemoveFromShared(contextMenu.item)}
@@ -1346,6 +1561,14 @@ function SharedWithMeContent() {
                         </button>
                     </div>
                 </div>
+            )}
+
+            {onlyOfficeModalFile && (
+                <OnlyOfficeEditorModal
+                    isOpen={!!onlyOfficeModalFile}
+                    onClose={() => setOnlyOfficeModalFile(null)}
+                    file={onlyOfficeModalFile}
+                />
             )}
 
             {shareTarget.isOpen && (
